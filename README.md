@@ -30,6 +30,48 @@ As trilhas prontas buscam vários termos de uma vez:
 | QA e Suporte | `python main.py --perfil qa-suporte` | Testes, QA, suporte técnico |
 | Todas | `python main.py --perfil todas` | As três, cada vaga na melhor trilha |
 
+## Perfil genérico: qualquer cargo
+
+Além das trilhas de tecnologia, o coletor aceita um **cargo digitado
+livremente**, como um campo de busca: a pessoa informa o cargo, a cidade, a
+experiência e o contrato desejado, e o coletor expande o termo para
+semelhantes conhecidos, escolhe as fontes pelo tipo de cargo e pontua cada
+vaga com motivos e alertas.
+
+```bash
+# Auxiliar de limpeza em Porto Alegre, sem experiência, CLT
+python main.py --cargo "auxiliar de limpeza" --cidade "Porto Alegre" \
+  --experiencia-anos 0 --contrato CLT --dashboard
+
+# Cozinheira em São Leopoldo, 2 anos de experiência
+python main.py --cargo cozinheira --cidade "São Leopoldo" --experiencia-anos 2
+
+# Vendedor em Novo Hamburgo, evitando vagas de telemarketing
+python main.py --cargo vendedor --cidade "Novo Hamburgo" \
+  --experiencia-anos 1 --evitar telemarketing
+```
+
+Como a pontuação genérica funciona:
+
+- **Cargo no título** é o sinal mais forte: termo exato vale mais que
+  semelhante (limpeza → auxiliar de limpeza, serviços gerais, ASG...), e
+  vaga sem o cargo no título é fortemente penalizada.
+- **Cidade** pesa bastante: vaga na cidade buscada ganha bônus, vaga em
+  outra cidade do RS ganha um pouco e vaga longe perde pontos com alerta.
+- **Experiência**: vaga que não exige experiência ou pede até o que a pessoa
+  tem ganha bônus; pedir mais gera alerta.
+- **Contrato**: CLT, PJ, estágio e temporário são reconhecidos no tipo da
+  vaga ou na descrição.
+- **Termos a evitar** (`--evitar`) derrubam vagas com aquele termo no título;
+  alguns já vêm prontos, como evitar "auxiliar" e "visitador" ao buscar
+  médico.
+- **Fontes por tipo de cargo**: cargo presencial/local busca só na fonte
+  brasileira (Gupy), para não misturar vaga de limpeza com vaga tech remota
+  internacional; cargo técnico/remoto usa as quatro fontes. Dá para forçar
+  com `--fonte`.
+
+Exemplos de perfis fictícios ficam em `perfis-exemplo/`.
+
 ## O que ele faz
 
 - Busca em quatro fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
@@ -116,6 +158,7 @@ testes com cobertura a cada push e pull request.
 .
 ├── main.py                      # Coletor: fontes, aderência, CSV e dashboard
 ├── perfil.json                  # Perfil: habilidades, níveis, trilhas e alertas
+├── perfis-exemplo/              # Perfis fictícios de cargos fora de tech
 ├── tests/
 │   └── test_main.py             # Testes com pytest (sem rede)
 ├── pyproject.toml               # Configuração de pytest e Ruff

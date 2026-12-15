@@ -161,6 +161,225 @@ def carregar_perfil(caminho: str | Path | None = None) -> dict[str, Any]:
     return dict(PERFIL_PADRAO)
 
 
+
+# Sinônimos iniciais para cargos digitados livremente. A lista é propositalmente
+# pequena e editável: o objetivo é expandir a busca sem transformar o cargo
+# num catálogo rígido de profissões.
+SINONIMOS_CARGO = {
+    "limpeza": [
+        "auxiliar de limpeza", "servicos gerais", "asg", "zelador", "faxineira", "faxineiro"
+    ],
+    "auxiliar de limpeza": ["limpeza", "servicos gerais", "asg", "zelador"],
+    "cozinheira": ["cozinheiro", "auxiliar de cozinha", "chefe de cozinha"],
+    "cozinheiro": ["cozinheira", "auxiliar de cozinha", "chefe de cozinha"],
+    "vendedor": ["vendedora", "consultor de vendas", "atendente de loja"],
+    "vendedora": ["vendedor", "consultor de vendas", "atendente de loja"],
+    "cuidadora": ["cuidador", "cuidadora de idosos", "cuidador de idosos", "home care"],
+    "cuidador": ["cuidadora", "cuidador de idosos", "cuidadora de idosos", "home care"],
+    "medico": ["clinico geral", "medico plantonista", "medico do trabalho"],
+    "motorista": ["condutor", "motorista entregador"],
+}
+
+TERMOS_EVITAR_PADRAO = {
+    "medico": ["auxiliar", "visitador", "recepcionista", "estagio de enfermagem"],
+    "motorista": ["tecnico em ensaios", "mecanico"],
+}
+
+CARGOS_REMOTOS_TECNICOS = {
+    "desenvolvedor", "programador", "frontend", "front-end", "backend", "python",
+    "react", "qa", "suporte tecnico", "analista de sistemas", "devops",
+}
+
+
+def expandir_cargo(cargo: str) -> list[str]:
+    """Expande um cargo livre para o termo exato e semelhantes conhecidos."""
+    cargo_limpo = " ".join(str(cargo or "").split())
+    if not cargo_limpo:
+        return []
+    termos = [cargo_limpo]
+    chave = normalizar(cargo_limpo)
+    for semelhante in SINONIMOS_CARGO.get(chave, []):
+        if normalizar(semelhante) not in {normalizar(t) for t in termos}:
+            termos.append(semelhante)
+    # Variação simples de gênero para cargos terminados em o/a.
+    ultimo = chave.split()[-1] if chave.split() else ""
+    if ultimo.endswith("o"):
+        termos.append(cargo_limpo[:-1] + "a")
+    elif ultimo.endswith("a"):
+        termos.append(cargo_limpo[:-1] + "o")
+    vistos = set()
+    resultado = []
+    for termo in termos:
+        chave_termo = normalizar(termo)
+        if chave_termo not in vistos:
+            vistos.add(chave_termo)
+            resultado.append(termo)
+    return resultado
+
+
+def criar_perfil_generico(
+    cargo: str,
+    *,
+    cidade: str | None = None,
+    experiencia_anos: float | None = None,
+    contrato: str | None = None,
+    evitar: Sequence[str] | None = None,
+    habilidades: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Cria um perfil de busca para qualquer cargo digitado livremente."""
+    termos = expandir_cargo(cargo)
+    evitar_lista = list(evitar or [])
+    for termo in TERMOS_EVITAR_PADRAO.get(normalizar(cargo), []):
+        if termo not in evitar_lista:
+            evitar_lista.append(termo)
+    return {
+        "generico": True,
+        "cargo": cargo,
+        "termos_busca": termos,
+        "cidade": cidade or "",
+        "experiencia_anos": experiencia_anos,
+        "contrato": contrato or "",
+        "evitar": evitar_lista,
+        "habilidades": list(habilidades or []),
+        "trilhas": {},
+    }
+
+
+def fontes_para_cargo(cargo: str, cidade: str | None = None) -> list[str]:
+    """Escolhe fontes por tipo de cargo.
+
+    Cargo presencial/local usa a fonte brasileira. Fontes internacionais de
+    vagas remotas só entram para cargos técnicos/remotos, para não poluir a
+    busca de limpeza, cozinha, vendas etc. com vagas tech de outro país.
+    """
+    texto = normalizar(cargo)
+    if cidade and not any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
+        return ["gupy"]
+    if any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
+        return list(BUSCADORES)
+    return ["gupy"]
+
+
+def _anos_experiencia_pedidos(descricao: str) -> int | None:
+    anos = [
+        int(n)
+        for n in re.findall(
+            r"(\d+)\+?\s*(?:anos|years)(?:\s+de)?\s+(?:experiencia|experience)",
+            descricao,
+        )
+    ] + [
+        int(n)
+        for n in re.findall(
+            r"(?:experiencia|experience)[^.]{0,30}?(\d+)\+?\s*(?:anos|years)",
+            descricao,
+        )
+    ]
+    return max(anos) if anos else None
+
+
+def avaliar_aderencia_generica(
+    vaga: Mapping[str, Any], perfil: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Pontua uma vaga para um perfil genérico de cargo livre."""
+    titulo = normalizar(vaga.get("title"))
+    tags = normalizar(" ".join(vaga.get("tags") or []))
+    descricao = normalizar(re.sub(r"<[^>]+>", " ", str(vaga.get("description") or "")))
+    local = normalizar(vaga.get("candidate_required_location"))
+    tipo = normalizar(vaga.get("job_type"))
+    texto = f"{titulo} {tags} {descricao}"
+
+    pontos = 0
+    motivos: list[str] = []
+    alertas: list[str] = []
+
+    cargo = str(perfil.get("cargo") or "")
+    if normalizar(cargo) and normalizar(cargo) in titulo:
+        pontos += 40
+        motivos.append("cargo exato no título")
+    else:
+        for termo in perfil.get("termos_busca") or []:
+            if normalizar(termo) in titulo:
+                pontos += 30
+                motivos.append(f"cargo semelhante no título: {termo}")
+                break
+        else:
+            # Palavras principais do cargo no título ainda contam, mas menos.
+            tokens = [t for t in _tokens(cargo) if len(t) > 3]
+            encontrados = [t for t in tokens if t in titulo]
+            if encontrados:
+                pontos += 8 * len(encontrados)
+                motivos.append("palavra do cargo no título")
+            else:
+                pontos -= 40
+                alertas.append("cargo não aparece no título")
+
+    for habilidade in perfil.get("habilidades") or []:
+        termo = normalizar(habilidade)
+        if termo and termo in texto:
+            pontos += 5
+            motivos.append(f"{habilidade} na vaga")
+
+    cidade = normalizar(perfil.get("cidade"))
+    if cidade:
+        if cidade in local:
+            pontos += 30
+            motivos.append(f"na cidade buscada: {perfil.get('cidade')}")
+        elif "remoto" in local or "remote" in local or "worldwide" in local:
+            pontos += 8
+            motivos.append("remoto")
+        elif "rio grande do sul" in local or ", rs" in local or local.endswith(" rs"):
+            pontos += 5
+            motivos.append("no Rio Grande do Sul")
+            alertas.append(f"outra cidade: {vaga.get('candidate_required_location')}")
+        elif local:
+            pontos -= 20
+            alertas.append(f"longe da cidade buscada: {vaga.get('candidate_required_location')}")
+
+    experiencia = perfil.get("experiencia_anos")
+    anos_pedidos = _anos_experiencia_pedidos(descricao)
+    if "sem experiencia" in descricao or "nao exige experiencia" in descricao:
+        pontos += 12
+        motivos.append("não exige experiência")
+    if anos_pedidos is not None and experiencia is not None:
+        if anos_pedidos <= experiencia:
+            pontos += 10
+            motivos.append(f"experiência compatível: pede {anos_pedidos} ano(s)")
+        else:
+            pontos -= 15
+            alertas.append(
+                f"pede {anos_pedidos} ano(s) de experiência; perfil tem {experiencia:g}"
+            )
+
+    contrato = normalizar(perfil.get("contrato"))
+    if contrato:
+        equivalentes = {
+            "clt": ["efetivo", "clt", "full_time", "full time"],
+            "pj": ["pessoa juridica", "pj", "legal_entity"],
+            "estagio": ["estagio", "internship"],
+            "temporario": ["temporario", "temporary"],
+        }
+        aceitos = equivalentes.get(contrato, [contrato])
+        if any(termo in tipo or termo in descricao for termo in aceitos):
+            pontos += 10
+            motivos.append(f"contrato compatível: {perfil.get('contrato')}")
+        elif tipo:
+            alertas.append(f"tipo informado: {vaga.get('job_type')}")
+
+    for termo_evitar in perfil.get("evitar") or []:
+        termo = normalizar(termo_evitar)
+        if termo and termo in titulo:
+            pontos -= 35
+            alertas.append(f"termo a evitar no título: {termo_evitar}")
+
+    return {
+        "pontos": pontos,
+        "nivel": detectar_nivel(vaga),
+        "motivos": motivos,
+        "alertas": alertas,
+        "trilha": cargo,
+    }
+
+
 def detectar_nivel(vaga: Mapping[str, Any]) -> str:
     texto = normalizar(f"{vaga.get('title') or ''} {vaga.get('job_type') or ''}")
     if "junior" in texto and ("senior" in texto or "pleno" in texto):
@@ -183,6 +402,8 @@ def avaliar_aderencia(
     trilha: str | None = None,
 ) -> dict[str, Any]:
     """Pontua a aderência da vaga ao perfil, com motivos e alertas legíveis."""
+    if perfil.get("generico"):
+        return avaliar_aderencia_generica(vaga, perfil)
     titulo = normalizar(vaga.get("title"))
     tags = normalizar(" ".join(vaga.get("tags") or []))
     categoria = normalizar(vaga.get("category"))
@@ -820,6 +1041,33 @@ def montar_parser() -> argparse.ArgumentParser:
         help="trilha do perfil.json para buscar e pontuar as vagas",
     )
     parser.add_argument(
+        "--cargo",
+        help='cargo livre para qualquer nicho, ex.: "auxiliar de limpeza" ou "médico"',
+    )
+    parser.add_argument("--cidade", help='cidade buscada no perfil genérico, ex.: "Porto Alegre"')
+    parser.add_argument(
+        "--experiencia-anos",
+        type=float,
+        help="anos de experiência da pessoa no perfil genérico (0 = sem experiência)",
+    )
+    parser.add_argument(
+        "--contrato", help="contrato desejado no perfil genérico: CLT, PJ, estágio..."
+    )
+    parser.add_argument(
+        "--evitar",
+        action="append",
+        default=[],
+        metavar="TERMO",
+        help="termo a evitar no título da vaga no perfil genérico (pode repetir)",
+    )
+    parser.add_argument(
+        "--habilidade",
+        action="append",
+        default=[],
+        metavar="TERMO",
+        help="habilidade ou certificado do perfil genérico (pode repetir)",
+    )
+    parser.add_argument(
         "--perfil-arquivo",
         help="arquivo JSON com habilidades, níveis, localizações e trilhas (padrão: perfil.json)",
     )
@@ -866,8 +1114,8 @@ def montar_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fonte",
         choices=["todas", *FONTES],
-        default="todas",
-        help="fonte das vagas (padrão: todas)",
+        default=None,
+        help="fonte das vagas (padrão: automática pelo cargo; trilhas usam todas)",
     )
     parser.add_argument(
         "--sem-filtro",
@@ -902,7 +1150,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     # Só atualizar status, sem coletar de novo.
-    if status and not args.termo and not args.perfil:
+    if status and not args.termo and not args.perfil and not args.cargo:
         try:
             mudadas = atualizar_status(args.saida, status)
         except FileNotFoundError as erro:
@@ -912,22 +1160,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     trilhas = perfil.get("trilhas") or {}
-    if args.perfil == "todas":
+    perfil_generico = None
+    if args.cargo:
+        perfil_generico = criar_perfil_generico(
+            args.cargo,
+            cidade=args.cidade,
+            experiencia_anos=args.experiencia_anos,
+            contrato=args.contrato,
+            evitar=args.evitar,
+            habilidades=args.habilidade,
+        )
+        perfil = perfil_generico
+        termos = list(perfil_generico["termos_busca"])
+    elif args.perfil == "todas":
         termos = [t for config in trilhas.values() for t in config.get("termos", [])]
     elif args.perfil:
         termos = list(trilhas.get(args.perfil, {}).get("termos", []))
     else:
         termos = [(args.termo or "python").strip() or "python"]
-    if args.termo and args.perfil:
+    if args.termo and args.perfil and not args.cargo:
         termos = [args.termo.strip()]
 
+    fonte = args.fonte
+    if fonte is None:
+        fonte = fontes_para_cargo(args.cargo, args.cidade) if args.cargo else "todas"
+
     rotulo = (
-        "todas as trilhas"
-        if args.perfil == "todas"
-        else (trilhas.get(args.perfil, {}).get("rotulo") if args.perfil else None)
+        args.cargo
+        if args.cargo
+        else (
+            "todas as trilhas"
+            if args.perfil == "todas"
+            else (trilhas.get(args.perfil, {}).get("rotulo") if args.perfil else None)
+        )
     )
     print(f"A procurar vagas para: {rotulo or termos[0]}...")
-    brutas, erros = buscar_varios_termos(termos, fonte=args.fonte)
+    brutas, erros = buscar_varios_termos(termos, fonte=fonte)
     for erro in sorted(set(erros)):
         print(f"Aviso: fonte indisponível ({erro}).", file=sys.stderr)
     if not brutas and erros:
@@ -943,7 +1211,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         relevancia_minima=0 if args.sem_filtro else 1,
         perfil=perfil,
         trilha=args.perfil,
-        aderencia_minima=None if (args.sem_filtro or not args.perfil) else args.aderencia_minima,
+        aderencia_minima=(
+            None
+            if args.sem_filtro or not (args.perfil or args.cargo)
+            else args.aderencia_minima
+        ),
     )
 
     if not vagas:
