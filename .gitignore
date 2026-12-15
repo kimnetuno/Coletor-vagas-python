@@ -2,5 +2,8 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.coverage
+htmlcov/
 .env
 vagas_encontradas.csv
+vagas.html
