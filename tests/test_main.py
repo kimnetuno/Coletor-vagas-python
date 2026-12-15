@@ -62,15 +62,19 @@ class TestPontuarVaga(unittest.TestCase):
 class TestFiltrarEOrdenar(unittest.TestCase):
     def test_descarta_irrelevantes_e_ordena(self):
         vagas = [
-            vaga(id=1, title="Remote Office Assistant", tags=[], category="Marketing",
-                 description="Documentos.", url="https://exemplo/1"),
-            vaga(id=2, title="Backend Engineer", tags=["python"],
-                 url="https://exemplo/2"),
+            vaga(
+                id=1,
+                title="Remote Office Assistant",
+                tags=[],
+                category="Marketing",
+                description="Documentos.",
+                url="https://exemplo/1",
+            ),
+            vaga(id=2, title="Backend Engineer", tags=["python"], url="https://exemplo/2"),
             vaga(id=3, title="Python Developer", url="https://exemplo/3"),
         ]
         resultado = main.filtrar_e_ordenar(vagas, "python")
-        self.assertEqual([v["Link"] for v in resultado],
-                         ["https://exemplo/3", "https://exemplo/2"])
+        self.assertEqual([v["Link"] for v in resultado], ["https://exemplo/3", "https://exemplo/2"])
 
     def test_remove_duplicadas_pelo_link(self):
         resultado = main.filtrar_e_ordenar([vaga(), vaga()], "python")
@@ -79,15 +83,21 @@ class TestFiltrarEOrdenar(unittest.TestCase):
     def test_filtro_de_localizacao_mantem_worldwide(self):
         vagas = [
             vaga(id=1, candidate_required_location="USA", url="https://exemplo/1"),
-            vaga(id=2, candidate_required_location="Brazil", url="https://exemplo/2"),
+            vaga(
+                id=2,
+                title="Python Developer Pleno",
+                candidate_required_location="Brazil",
+                url="https://exemplo/2",
+            ),
             vaga(id=3, candidate_required_location="Worldwide", url="https://exemplo/3"),
         ]
         resultado = main.filtrar_e_ordenar(vagas, "python", localizacao="Brazil")
-        self.assertEqual({v["Link"] for v in resultado},
-                         {"https://exemplo/2", "https://exemplo/3"})
+        self.assertEqual({v["Link"] for v in resultado}, {"https://exemplo/2", "https://exemplo/3"})
 
     def test_limite(self):
-        vagas = [vaga(id=i, url=f"https://exemplo/{i}") for i in range(5)]
+        vagas = [
+            vaga(id=i, title=f"Python Developer {i}", url=f"https://exemplo/{i}") for i in range(5)
+        ]
         self.assertEqual(len(main.filtrar_e_ordenar(vagas, "python", limite=2)), 2)
 
 
@@ -123,17 +133,23 @@ class TestOutrasFontes(unittest.TestCase):
         return sessao
 
     def test_himalayas_normaliza_campos(self):
-        sessao = self._sessao({"jobs": [{
-            "title": "Python Developer",
-            "companyName": "Empresa",
-            "parentCategories": ["Software Development"],
-            "categories": ["Python"],
-            "employmentType": "Full Time",
-            "pubDate": 1797094378,
-            "locationRestrictions": ["Brazil"],
-            "applicationLink": "https://himalayas.app/exemplo",
-            "description": "Python",
-        }]})
+        sessao = self._sessao(
+            {
+                "jobs": [
+                    {
+                        "title": "Python Developer",
+                        "companyName": "Empresa",
+                        "parentCategories": ["Software Development"],
+                        "categories": ["Python"],
+                        "employmentType": "Full Time",
+                        "pubDate": 1797094378,
+                        "locationRestrictions": ["Brazil"],
+                        "applicationLink": "https://himalayas.app/exemplo",
+                        "description": "Python",
+                    }
+                ]
+            }
+        )
         vagas = main.buscar_himalayas("python", sessao=sessao)
         self.assertEqual(vagas[0]["company_name"], "Empresa")
         self.assertEqual(vagas[0]["candidate_required_location"], "Brazil")
@@ -141,13 +157,20 @@ class TestOutrasFontes(unittest.TestCase):
         self.assertRegex(vagas[0]["publication_date"], r"^\d{4}-\d{2}-\d{2}$")
 
     def test_remoteok_ignora_aviso_legal(self):
-        sessao = self._sessao([
-            {"legal": "aviso"},
-            {"position": "Python Developer", "company": "Empresa",
-             "tags": ["python"], "location": "Worldwide",
-             "date": "2026-12-10T00:00:00+00:00",
-             "url": "https://remoteok.com/exemplo", "description": "Python"},
-        ])
+        sessao = self._sessao(
+            [
+                {"legal": "aviso"},
+                {
+                    "position": "Python Developer",
+                    "company": "Empresa",
+                    "tags": ["python"],
+                    "location": "Worldwide",
+                    "date": "2026-12-10T00:00:00+00:00",
+                    "url": "https://remoteok.com/exemplo",
+                    "description": "Python",
+                },
+            ]
+        )
         vagas = main.buscar_remoteok("python", sessao=sessao)
         self.assertEqual(len(vagas), 1)
         self.assertEqual(vagas[0]["title"], "Python Developer")
@@ -157,7 +180,12 @@ class TestOutrasFontes(unittest.TestCase):
         sessao = Mock()
         resposta = Mock()
         resposta.json.return_value = {"jobs": [vaga()]}
-        sessao.get.side_effect = [main.requests.exceptions.ConnectionError("caiu"), resposta, Mock(json=Mock(return_value=[]), raise_for_status=Mock())]
+        sessao.get.side_effect = [
+            main.requests.exceptions.ConnectionError("caiu"),
+            resposta,
+            Mock(json=Mock(return_value=[]), raise_for_status=Mock()),
+            Mock(json=Mock(return_value={}), raise_for_status=Mock()),
+        ]
         vagas, erros = main.buscar_vagas("python", sessao=sessao)
         self.assertEqual(len(vagas), 1)
         self.assertEqual(len(erros), 1)
@@ -173,9 +201,7 @@ class TestSalvarCsv(unittest.TestCase):
             # Salvar de novo com histórico não duplica a mesma vaga.
             self.assertEqual(main.salvar_csv(primeira, caminho, historico=True), 0)
 
-            segunda = main.filtrar_e_ordenar(
-                [vaga(id=2, url="https://exemplo/2")], "python"
-            )
+            segunda = main.filtrar_e_ordenar([vaga(id=2, url="https://exemplo/2")], "python")
             self.assertEqual(main.salvar_csv(segunda, caminho, historico=True), 1)
 
             with caminho.open(newline="", encoding="utf-8-sig") as arquivo:
@@ -192,3 +218,151 @@ class TestExtrairVaga(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAderencia(unittest.TestCase):
+    def setUp(self):
+        self.perfil = main.carregar_perfil()
+
+    def test_junior_react_brasil_pontua_alto(self):
+        vaga_junior = vaga(
+            title="Desenvolvedora Frontend Júnior React",
+            tags=["react", "javascript"],
+            candidate_required_location="Brazil",
+            description="React, HTML e CSS. Git no dia a dia.",
+        )
+        resultado = main.avaliar_aderencia(vaga_junior, self.perfil, "frontend-junior")
+        self.assertEqual(resultado["nivel"], "Júnior")
+        self.assertGreaterEqual(resultado["pontos"], 40)
+        self.assertTrue(any("react" in m for m in resultado["motivos"]))
+
+    def test_senior_typescript_e_penalizado(self):
+        vaga_senior = vaga(
+            title="Senior React Native Engineer (TypeScript)",
+            tags=["react", "typescript"],
+            candidate_required_location="Brazil",
+            description="Arquitetura avançada, Next.js, 5 anos de experiência.",
+        )
+        resultado = main.avaliar_aderencia(vaga_senior, self.perfil, "frontend-junior")
+        self.assertEqual(resultado["nivel"], "Sênior")
+        self.assertLess(resultado["pontos"], 15)
+        self.assertTrue(resultado["alertas"])
+
+    def test_localizacao_restrita_gera_alerta(self):
+        resultado = main.avaliar_aderencia(
+            vaga(candidate_required_location="India"), self.perfil, "python-automacao"
+        )
+        self.assertTrue(any("localização" in a for a in resultado["alertas"]))
+
+    def test_filtro_por_aderencia_minima(self):
+        vagas = [
+            vaga(
+                id=1,
+                title="Senior Python Developer",
+                url="https://exemplo/1",
+                candidate_required_location="India",
+            ),
+            vaga(
+                id=2,
+                title="Desenvolvedor Python Júnior",
+                url="https://exemplo/2",
+                candidate_required_location="Brazil",
+            ),
+        ]
+        resultado = main.filtrar_e_ordenar(
+            vagas,
+            "python",
+            perfil=self.perfil,
+            trilha="python-automacao",
+            aderencia_minima=15,
+        )
+        self.assertEqual([v["Link"] for v in resultado], ["https://exemplo/2"])
+        self.assertEqual(resultado[0]["Trilha"], "Python e Automação")
+
+
+class TestGupy(unittest.TestCase):
+    def test_normaliza_vaga_brasileira(self):
+        resposta = Mock()
+        resposta.json.return_value = {
+            "data": [
+                {
+                    "name": "Desenvolvedor(a) Front-end Júnior",
+                    "careerPageName": "Empresa Exemplo",
+                    "city": "Porto Alegre",
+                    "state": "Rio Grande do Sul",
+                    "workplaceType": "hybrid",
+                    "type": "vacancy_type_effective",
+                    "publishedDate": "2026-12-14T00:00:00.000Z",
+                    "description": "React &amp; JavaScript",
+                    "jobUrl": "https://exemplo.gupy.io/job/1",
+                }
+            ]
+        }
+        sessao = Mock()
+        sessao.get.return_value = resposta
+        vagas = main.buscar_gupy("frontend", sessao=sessao)
+        self.assertEqual(vagas[0]["fonte"], "Gupy")
+        self.assertIn("Porto Alegre", vagas[0]["candidate_required_location"])
+        self.assertEqual(vagas[0]["job_type"], "Efetivo")
+        self.assertEqual(vagas[0]["description"], "React & JavaScript")
+
+
+class TestDashboardEStatus(unittest.TestCase):
+    def test_dashboard_escapa_texto_das_fontes(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            destino = Path(pasta) / "vagas.html"
+            vagas = main.filtrar_e_ordenar(
+                [vaga(title="<script>alert(1)</script> Python Júnior")],
+                "python",
+                perfil=main.carregar_perfil(),
+                trilha="python-automacao",
+            )
+            main.gerar_dashboard(vagas, destino)
+            pagina = destino.read_text(encoding="utf-8")
+            self.assertNotIn("<script>alert(1)</script> Python", pagina)
+            self.assertIn("Aderência", pagina)
+
+    def test_status_preservado_no_historico_e_atualizavel(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            caminho = Path(pasta) / "vagas.csv"
+            vagas = main.filtrar_e_ordenar([vaga()], "python")
+            main.salvar_csv(vagas, caminho)
+            link = vagas[0]["Link"]
+            self.assertEqual(main.atualizar_status(caminho, {link: "aplicado"}), 1)
+            # Coletar de novo com histórico não apaga o status.
+            resultado = main.salvar_csv_detalhado(vagas, caminho, historico=True)
+            self.assertEqual(len(resultado["novas"]), 0)
+            with caminho.open(newline="", encoding="utf-8-sig") as arquivo:
+                linhas = list(csv.DictReader(arquivo))
+            self.assertEqual(linhas[0]["Status"], "aplicado")
+
+
+class TestAjustesDeQualidade(unittest.TestCase):
+    def test_anos_da_empresa_nao_contam_como_experiencia(self):
+        resultado = main.avaliar_aderencia(
+            vaga(description="Empresa com 30 anos de história. Python e APIs."),
+            main.carregar_perfil(),
+            "python-automacao",
+        )
+        self.assertFalse(any("anos de experiência" in a for a in resultado["alertas"]))
+
+    def test_faixa_junior_a_senior_nao_ganha_bonus(self):
+        self.assertEqual(
+            main.detectar_nivel(vaga(title="QA Engineer – Junior to Senior")),
+            "Júnior a Sênior",
+        )
+
+    def test_mesma_vaga_em_duas_fontes_nao_duplica(self):
+        vagas = [
+            vaga(
+                title="Analista de QA Júnior",
+                company_name="Evoluservices",
+                url="https://gupy.exemplo/1",
+            ),
+            vaga(
+                title="Analista de QA Júnior",
+                company_name="Evoluservices Meios de Pagamentos",
+                url="https://himalayas.exemplo/1",
+            ),
+        ]
+        self.assertEqual(len(main.filtrar_e_ordenar(vagas, "qa")), 1)

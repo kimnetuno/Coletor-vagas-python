@@ -1,29 +1,53 @@
 # Coletor de Vagas Python
 
-Script em Python que busca vagas remotas em três APIs públicas —
-[Remotive](https://remotive.com), [Himalayas](https://himalayas.app) e
-[Remote OK](https://remoteok.com) —, ordena os resultados por relevância para
-o termo procurado, remove duplicadas e salva tudo em um arquivo CSV pronto
-para abrir no Excel ou no Google Planilhas. Se uma fonte estiver fora do ar,
-as outras continuam funcionando.
+Coletor de vagas em Python que busca em quatro fontes públicas —
+[Gupy](https://portal.gupy.io) (vagas brasileiras), [Remotive](https://remotive.com),
+[Himalayas](https://himalayas.app) e [Remote OK](https://remoteok.com) — e ordena
+os resultados pela **aderência ao perfil de quem está procurando**, não só pela
+palavra-chave. Cada vaga recebe uma pontuação com os motivos ("React no título",
+"nível júnior", "aceita Brasil") e os alertas ("nível sênior", "pede 5+ anos"),
+e o resultado sai em CSV e em um dashboard HTML leve.
 
-Projeto de estudo da minha transição para a área de tecnologia, com foco em
-Python, automação e testes.
+Projeto da minha transição para a área de tecnologia, unindo o que venho
+estudando: frontend (React, Vite, HTML/CSS/JS), automação e testes em Python,
+Git/GitHub e boas práticas de segurança.
+
+## Como funciona a aderência
+
+O arquivo [`perfil.json`](perfil.json) descreve o perfil: habilidades, níveis
+desejados (júnior, trainee, estágio), localizações aceitas (remoto, Brasil,
+região de Porto Alegre) e sinais de alerta (sênior, pleno, arquitetura,
+Next.js, muitos anos de experiência). A pontuação soma habilidades encontradas
+(título vale mais que tags, que valem mais que descrição), nível compatível e
+localização aceita, e subtrai os alertas.
+
+As trilhas prontas buscam vários termos de uma vez:
+
+| Trilha | Comando | Foco |
+|---|---|---|
+| Frontend Júnior | `python main.py --perfil frontend-junior` | React, Vite, JS, HTML/CSS |
+| Python e Automação | `python main.py --perfil python-automacao` | Python, APIs, testes |
+| QA e Suporte | `python main.py --perfil qa-suporte` | Testes, QA, suporte técnico |
+| Todas | `python main.py --perfil todas` | As três, cada vaga na melhor trilha |
 
 ## O que ele faz
 
-- Busca vagas remotas por cargo ou tecnologia (ex.: `python`, `frontend`, `qa`).
-- Ordena por relevância: o termo no título vale mais que nas tags, na
-  categoria e na descrição, então vagas genéricas não ocupam o topo da lista.
-- Filtra por categoria e por localização aceita (vagas *Worldwide* sempre entram).
-- Busca em três fontes ao mesmo tempo (ou em uma só, com `--fonte`) e registra
-  a origem de cada vaga na coluna **Fonte** do CSV, com o link original.
-- Remove vagas duplicadas pelo link.
-- Salva em CSV com título, empresa, categoria, tipo, localização, data,
-  salário (quando informado), tags, pontuação de relevância e link.
-- Com `--historico`, mantém as vagas já salvas e adiciona apenas as novas,
-  para acompanhar as buscas ao longo dos dias sem repetir resultados.
-- Usa apenas a biblioteca padrão para o CSV, sem dependências pesadas.
+- Busca em quatro fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
+  cair, as outras continuam. A origem de cada vaga fica na coluna **Fonte**,
+  sempre com o link original do anúncio.
+- Pontua relevância do termo e aderência ao perfil, com motivos e alertas.
+- Filtra por categoria, localização e aderência mínima; remove duplicadas.
+- Salva em CSV com título, empresa, tipo, localização, data, salário (quando
+  informado), tags, pontuações, trilha, nível, status da candidatura e link.
+- Com `--historico`, acumula coletas no mesmo CSV sem duplicar e preservando
+  o status de cada candidatura; a saída destaca quantas vagas são novas.
+- Com `--dashboard`, gera `vagas.html`: uma página leve, sem build e sem
+  servidor, com filtros por busca, trilha, nível e status. É só abrir no
+  navegador — pensada também para computador lento.
+- Acompanhamento de candidaturas com `--status LINK=STATUS`
+  (`interesse`, `aplicado`, `entrevista`, `resposta`, `descartado`).
+- Usa apenas a biblioteca padrão para CSV e dashboard; a única dependência
+  de execução é o `requests`.
 
 ## Como rodar
 
@@ -44,68 +68,76 @@ Instale a dependência e rode:
 
 ```bash
 pip install -r requirements.txt
-python main.py python
+python main.py --perfil todas --historico --dashboard
 ```
 
-Isso gera o arquivo `vagas_encontradas.csv` na pasta atual.
+Isso gera `vagas_encontradas.csv` e `vagas.html` na pasta atual.
 
 ## Exemplos de uso
 
 ```bash
-# 20 vagas de QA que aceitam pessoas no Brasil ou no mundo todo
-python main.py qa --limite 20 --localizacao Brazil
+# Vagas de frontend júnior, acumulando no histórico e gerando o dashboard
+python main.py --perfil frontend-junior --historico --dashboard
 
-# Só vagas da categoria de desenvolvimento de software
-python main.py frontend --categoria "Software Development"
+# Busca livre por um termo, só na Gupy (vagas brasileiras)
+python main.py react --fonte gupy
 
-# Acumular resultados no mesmo CSV, sem duplicar
-python main.py python --historico
+# Só vagas que aceitam Brasil ou o mundo todo
+python main.py python --localizacao Brazil
 
-# Ver tudo que a API devolver, apenas ordenado por relevância
-python main.py dados --sem-filtro --limite 0
+# Afrouxar a aderência mínima para ver mais resultados
+python main.py --perfil qa-suporte --aderencia-minima 5
 
-# Salvar em outro arquivo
-python main.py automacao --saida vagas-automacao.csv
-
-# Buscar em uma fonte só
-python main.py python --fonte himalayas
+# Marcar uma candidatura como aplicada (sem coletar de novo)
+python main.py --status "https://exemplo.com/vaga=aplicado"
 ```
 
-Veja todas as opções com `python main.py --help`.
+Veja todas as opções com `python main.py --help`. Para adaptar ao seu perfil,
+edite o `perfil.json` — habilidades, localizações, alertas e os termos de
+cada trilha.
 
-## Testes
+## Testes e qualidade
 
-A suíte usa apenas o `unittest` da biblioteca padrão e não acessa a rede
-(a chamada à API é simulada nos testes):
+A suíte usa `pytest` e não acessa a rede (as chamadas às APIs são simuladas):
 
 ```bash
-python -m unittest discover -s tests -v
+pip install -r requirements-dev.txt
+python -m pytest --cov=main --cov-report=term-missing
+ruff check main.py tests/
 ```
 
+O workflow de integração contínua está em
+[`.github/workflows/testes.yml`](.github/workflows/testes.yml) e roda lint e
+testes com cobertura a cada push e pull request.
 
 ## Estrutura
 
 ```text
 .
-├── main.py                  # Coletor: busca, relevância, filtros e CSV
+├── main.py                      # Coletor: fontes, aderência, CSV e dashboard
+├── perfil.json                  # Perfil: habilidades, níveis, trilhas e alertas
 ├── tests/
-│   └── test_main.py         # Testes unitários (sem rede)
-└── requirements.txt         # Dependência única: requests
+│   └── test_main.py             # Testes com pytest (sem rede)
+├── pyproject.toml               # Configuração de pytest e Ruff
+├── requirements.txt             # Dependência de execução: requests
+├── requirements-dev.txt         # pytest, pytest-cov e Ruff
+└── .github/workflows/
+    └── testes.yml               # CI: lint + testes com cobertura
 ```
 
 ## Limitações e próximos passos
 
-- As fontes são focadas em trabalho remoto internacional; nem toda vaga
-  aceita pessoas no Brasil, por isso o filtro `--localizacao Brazil` ajuda a
-  separar o que serve. O Remotive, em especial, costuma ter poucas vagas
-  ativas na API, e é por isso que o coletor combina três fontes.
-- A pontuação de relevância é uma heurística simples de palavras, não um
-  modelo de linguagem.
-- Ideias futuras: filtrar por nível
-  (júnior/pleno/sênior), exportar também em JSON e agendar a coleta para
-  rodar sozinha todos os dias.
+- As fontes internacionais têm poucas vagas júnior e nem toda vaga aceita
+  pessoas no Brasil; a Gupy cobre melhor estágio, trainee e vagas locais,
+  mas a busca dela olha principalmente o título do anúncio.
+- A pontuação é uma heurística de palavras, não um modelo de linguagem:
+  ela ajuda a priorizar a leitura, não substitui ler o anúncio.
+- Ideias futuras: exportar em JSON, agendar a coleta diária, registrar a
+  data de cada candidatura e analisar quais habilidades o mercado mais pede.
 
-## Licença
+## Licença e fontes
 
-Uso livre para estudo. Os dados das vagas pertencem ao Remotive e às empresas
-anunciantes; respeite os termos de uso da API ao reutilizar este código.
+Uso livre para estudo. Os dados das vagas pertencem às fontes (Gupy,
+Remotive, Himalayas e Remote OK) e às empresas anunciantes; o coletor sempre
+mantém o link original de cada vaga. Respeite os termos de uso de cada fonte
+ao reutilizar este código e evite coletas excessivas.
