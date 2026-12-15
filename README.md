@@ -82,8 +82,6 @@ A suíte usa apenas o `unittest` da biblioteca padrão e não acessa a rede
 python -m unittest discover -s tests -v
 ```
 
-Os testes também rodam automaticamente no GitHub Actions a cada push e
-pull request.
 
 ## Estrutura
 
@@ -92,9 +90,7 @@ pull request.
 ├── main.py                  # Coletor: busca, relevância, filtros e CSV
 ├── tests/
 │   └── test_main.py         # Testes unitários (sem rede)
-├── requirements.txt         # Dependência única: requests
-└── .github/workflows/
-    └── testes.yml           # CI: roda os testes a cada push/PR
+└── requirements.txt         # Dependência única: requests
 ```
 
 ## Limitações e próximos passos
