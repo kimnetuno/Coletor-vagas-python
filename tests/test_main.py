@@ -366,3 +366,58 @@ class TestAjustesDeQualidade(unittest.TestCase):
             ),
         ]
         self.assertEqual(len(main.filtrar_e_ordenar(vagas, "qa")), 1)
+
+
+class TestPerfilGenerico(unittest.TestCase):
+    def test_expande_cargo_livre_com_sinonimos(self):
+        termos = main.expandir_cargo("limpeza")
+        self.assertEqual(termos[0], "limpeza")
+        self.assertIn("auxiliar de limpeza", termos)
+        self.assertIn("servicos gerais", termos)
+
+    def test_fontes_locais_para_cargo_presencial(self):
+        self.assertEqual(main.fontes_para_cargo("auxiliar de limpeza", "Porto Alegre"), ["gupy"])
+        self.assertIn("remotive", main.fontes_para_cargo("desenvolvedor python"))
+
+    def test_aderencia_generica_prioriza_cargo_e_cidade(self):
+        perfil = main.criar_perfil_generico(
+            "auxiliar de limpeza", cidade="Porto Alegre", experiencia_anos=0, contrato="CLT"
+        )
+        boa = vaga(
+            title="Auxiliar de Limpeza",
+            candidate_required_location="Porto Alegre, RS (presencial)",
+            job_type="Efetivo",
+            description="Não exige experiência.",
+            url="https://exemplo/limpeza-poa",
+        )
+        ruim = vaga(
+            title="Desenvolvedor Full Stack",
+            candidate_required_location="Worldwide",
+            description="React e Python.",
+            url="https://exemplo/dev",
+        )
+        resultado = main.filtrar_e_ordenar(
+            [ruim, boa], "|".join(perfil["termos_busca"]), perfil=perfil, aderencia_minima=15
+        )
+        self.assertEqual([v["Link"] for v in resultado], ["https://exemplo/limpeza-poa"])
+        self.assertIn("cargo exato", resultado[0]["Motivos"])
+        self.assertIn("Porto Alegre", resultado[0]["Motivos"])
+
+    def test_medico_evita_auxiliar_e_visitador(self):
+        perfil = main.criar_perfil_generico("medico", cidade="Porto Alegre", experiencia_anos=3)
+        auxiliar = vaga(
+            title="Auxiliar de Contas Médicas",
+            candidate_required_location="Porto Alegre, RS",
+            description="Rotina administrativa.",
+            url="https://exemplo/auxiliar",
+        )
+        medico = vaga(
+            title="Médico Clínico Geral",
+            candidate_required_location="Porto Alegre, RS",
+            description="Atendimento clínico.",
+            url="https://exemplo/medico",
+        )
+        resultado = main.filtrar_e_ordenar(
+            [auxiliar, medico], "|".join(perfil["termos_busca"]), perfil=perfil, aderencia_minima=15
+        )
+        self.assertEqual(resultado[0]["Link"], "https://exemplo/medico")
