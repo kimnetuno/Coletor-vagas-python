@@ -421,3 +421,46 @@ class TestPerfilGenerico(unittest.TestCase):
             [auxiliar, medico], "|".join(perfil["termos_busca"]), perfil=perfil, aderencia_minima=15
         )
         self.assertEqual(resultado[0]["Link"], "https://exemplo/medico")
+
+
+class TestEnvioAutorizado(unittest.TestCase):
+    def _linha(self, **alteracoes):
+        base = {
+            "Título": "Auxiliar de Limpeza",
+            "Empresa": "Empresa",
+            "Localização": "Porto Alegre, RS",
+            "Aderência": 80,
+            "Link": "https://empresa.gupy.io/job/1",
+            "Fonte": "Gupy",
+            "Status": "interesse",
+        }
+        base.update(alteracoes)
+        return base
+
+    def test_sem_autorizacao_nao_prepara_envio(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            curriculo = Path(pasta) / "curriculo.pdf"
+            curriculo.write_bytes(b"%PDF")
+            self.assertEqual(
+                main.preparar_envios([self._linha()], curriculo=curriculo, autorizado=False),
+                [],
+            )
+
+    def test_fila_respeita_aderencia_limite_e_canal(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            curriculo = Path(pasta) / "curriculo.pdf"
+            curriculo.write_bytes(b"%PDF")
+            vagas = [
+                self._linha(),
+                self._linha(Título="Fraca", Aderência=40, Link="https://exemplo/2"),
+                self._linha(Título="Outra", Link="https://exemplo/3", Fonte="Site"),
+                self._linha(Título="Já aplicada", Status="aplicado", Link="https://exemplo/4"),
+            ]
+            fila = main.preparar_envios(
+                vagas, curriculo=curriculo, autorizado=True, aderencia_minima=60, max_envios=5
+            )
+            self.assertEqual([item["titulo"] for item in fila], ["Auxiliar de Limpeza", "Outra"])
+            self.assertEqual(fila[0]["canal"], "formulario_gupy")
+            self.assertEqual(fila[0]["status"], "autorizado_envio")
+            destino = main.salvar_fila_envios(fila, Path(pasta) / "fila.json")
+            self.assertIn("autorizado_envio", destino.read_text(encoding="utf-8"))

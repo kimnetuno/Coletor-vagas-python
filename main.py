@@ -140,7 +140,14 @@ PERFIL_PADRAO: dict[str, Any] = {
     },
 }
 
-STATUS_VALIDOS = {"interesse", "aplicado", "entrevista", "resposta", "descartado"}
+STATUS_VALIDOS = {
+    "interesse",
+    "autorizado_envio",
+    "aplicado",
+    "entrevista",
+    "resposta",
+    "descartado",
+}
 
 
 def carregar_perfil(caminho: str | Path | None = None) -> dict[str, Any]:
@@ -921,6 +928,74 @@ def atualizar_status(caminho: str | Path, status: Mapping[str, str]) -> int:
     return mudadas
 
 
+
+def canal_de_envio(vaga: Mapping[str, Any]) -> str:
+    """Identifica como a candidatura pode ser enviada, sem prometer automação."""
+    link = str(vaga.get("Link") or "")
+    fonte = normalizar(vaga.get("Fonte"))
+    if link.startswith("mailto:") or "@" in link and "://" not in link:
+        return "email"
+    if "gupy" in fonte or "gupy.io" in link:
+        return "formulario_gupy"
+    return "formulario_externo"
+
+
+def preparar_envios(
+    vagas: Sequence[Mapping[str, Any]],
+    *,
+    curriculo: str | Path,
+    autorizado: bool,
+    aderencia_minima: int = 60,
+    max_envios: int = 5,
+) -> list[dict[str, Any]]:
+    """Monta a fila de envios autorizados pela pessoa.
+
+    Só entra vaga acima da aderência mínima e até o limite definido. Nada é
+    marcado como enviado aqui: o envio real depende do canal da vaga (e-mail
+    ou formulário da empresa, que pode pedir login e respostas pessoais) e só
+    vira "aplicado" depois da confirmação do envio.
+    """
+    if not autorizado:
+        return []
+    caminho = Path(curriculo)
+    if not caminho.exists():
+        raise FileNotFoundError(f"Currículo não encontrado: {caminho}")
+    if caminho.suffix.lower() not in {".pdf", ".doc", ".docx"}:
+        raise ValueError("Currículo deve ser PDF, DOC ou DOCX.")
+    fila = []
+    for vaga in vagas:
+        aderencia = vaga.get("Aderência")
+        if not isinstance(aderencia, int) or aderencia < aderencia_minima:
+            continue
+        if vaga.get("Status") in {"aplicado", "entrevista", "resposta", "descartado"}:
+            continue
+        fila.append(
+            {
+                "titulo": vaga.get("Título", ""),
+                "empresa": vaga.get("Empresa", ""),
+                "localizacao": vaga.get("Localização", ""),
+                "aderencia": aderencia,
+                "link": vaga.get("Link", ""),
+                "fonte": vaga.get("Fonte", ""),
+                "canal": canal_de_envio(vaga),
+                "curriculo": str(caminho),
+                "autorizado_em": date.today().isoformat(),
+                "status": "autorizado_envio",
+            }
+        )
+        if len(fila) >= max_envios:
+            break
+    return fila
+
+
+def salvar_fila_envios(fila: Sequence[Mapping[str, Any]], caminho: str | Path) -> Path:
+    destino = Path(caminho)
+    destino.write_text(
+        json.dumps(list(fila), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return destino
+
+
 def gerar_dashboard(
     vagas: Sequence[Mapping[str, Any]],
     caminho: str | Path = "vagas.html",
@@ -1104,6 +1179,33 @@ def montar_parser() -> argparse.ArgumentParser:
         help="gera um dashboard HTML leve com as vagas (padrão: vagas.html)",
     )
     parser.add_argument(
+        "--curriculo",
+        help="arquivo do currículo (PDF/DOC/DOCX) para envio autorizado",
+    )
+    parser.add_argument(
+        "--autorizo-envio",
+        action="store_true",
+        help="a pessoa autoriza o agente a enviar o currículo às vagas "
+        "acima da aderência mínima de envio",
+    )
+    parser.add_argument(
+        "--aderencia-envio-minima",
+        type=int,
+        default=60,
+        help="aderência mínima para entrar na fila de envio autorizado (padrão: 60)",
+    )
+    parser.add_argument(
+        "--max-envios",
+        type=int,
+        default=5,
+        help="máximo de vagas na fila de envio por coleta (padrão: 5)",
+    )
+    parser.add_argument(
+        "--fila-envios",
+        default="fila_envios.json",
+        help="arquivo JSON da fila de envios autorizados (padrão: fila_envios.json)",
+    )
+    parser.add_argument(
         "--status",
         action="append",
         default=[],
@@ -1238,6 +1340,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dashboard:
         destino = gerar_dashboard(vagas, args.dashboard)
         print(f"Dashboard gerado em '{destino}' — é só abrir no navegador.")
+
+    if args.autorizo_envio:
+        if not args.curriculo:
+            print("Erro: --autorizo-envio precisa de --curriculo.", file=sys.stderr)
+            return 1
+        try:
+            fila = preparar_envios(
+                vagas,
+                curriculo=args.curriculo,
+                autorizado=True,
+                aderencia_minima=args.aderencia_envio_minima,
+                max_envios=args.max_envios,
+            )
+        except (FileNotFoundError, ValueError) as erro:
+            print(f"Erro: {erro}", file=sys.stderr)
+            return 1
+        salvar_fila_envios(fila, args.fila_envios)
+        print(
+            f"Envio autorizado: {len(fila)} vaga(s) na fila '{args.fila_envios}' "
+            f"(aderência mínima {args.aderencia_envio_minima}, máximo {args.max_envios})."
+        )
+        for item in fila:
+            print(f"  → {item['titulo']} | {item['empresa']} | canal: {item['canal']}")
     return 0
 
 

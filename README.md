@@ -72,6 +72,26 @@ Como a pontuação genérica funciona:
 
 Exemplos de perfis fictícios ficam em `perfis-exemplo/`.
 
+## Envio de currículo com autorização
+
+Quem usa o radar pode autorizar o agente a enviar o currículo por ela.
+A autorização é explícita e limitada: só entram vagas acima da aderência
+mínima de envio e até o máximo definido por coleta.
+
+```bash
+python main.py --cargo "auxiliar de limpeza" --cidade "Porto Alegre" \
+  --curriculo curriculo.pdf --autorizo-envio \
+  --aderencia-envio-minima 60 --max-envios 5
+```
+
+Isso gera `fila_envios.json` com as vagas autorizadas, o canal de cada uma
+(e-mail, formulário da Gupy ou formulário externo), a data da autorização e
+o status `autorizado_envio`. Nada é marcado como enviado antes da
+confirmação: o envio real depende do canal da vaga — formulários podem pedir
+login e respostas pessoais — e só depois de enviado o status vira `aplicado`
+no acompanhamento de candidaturas. Sem `--autorizo-envio`, nenhuma fila é
+criada e o coletor apenas mostra as vagas.
+
 ## O que ele faz
 
 - Busca em quatro fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
