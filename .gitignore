@@ -1,6 +1,6 @@
 .venv/
 __pycache__/
 *.pyc
-*.csv
-*.json
+.pytest_cache/
 .env
+vagas_encontradas.csv
