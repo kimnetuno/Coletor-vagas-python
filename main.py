@@ -13,8 +13,10 @@ import argparse
 import csv
 import html
 import json
+import os
 import re
 import sys
+import time
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date
@@ -28,10 +30,22 @@ FONTES = {
     "himalayas": "https://himalayas.app/jobs/api/search",
     "remoteok": "https://remoteok.com/api",
     "gupy": "https://portal.gupy.io/api/job-search/jobs",
+    "linkedin": "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
 }
 USER_AGENT = "Coletor-vagas-python (https://github.com/kimnetuno/Coletor-vagas-python)"
 TIMEOUT_SEGUNDOS = 15
 SAIDA_PADRAO = "vagas_encontradas.csv"
+
+# O LinkedIn nao tem API publica de vagas. A rota usada e a busca publica
+# de visitante (sem login), que limita a taxa com agressividade: em
+# 17/12/2026 a primeira consulta respondeu 200 com 10 vagas e a segunda,
+# segundos depois, respondeu 429. Por isso a fonte e conservadora: no
+# maximo 3 termos por coleta, pausa entre consultas, para no primeiro
+# 429/403 sem tentar contornar, e pode ser desligada com --sem-linkedin
+# ou COLETOR_SEM_LINKEDIN=1. Nunca usa login nem a conta de quem procura.
+LINKEDIN_GEO_BRASIL = "106057199"
+LINKEDIN_MAX_TERMOS_POR_COLETA = 3
+LINKEDIN_PAUSA_SEGUNDOS = 2.0
 
 CAMPOS_CSV = [
     "Título",
@@ -255,16 +269,17 @@ def criar_perfil_generico(
 def fontes_para_cargo(cargo: str, cidade: str | None = None) -> list[str]:
     """Escolhe fontes por tipo de cargo.
 
-    Cargo presencial/local usa a fonte brasileira. Fontes internacionais de
+    Cargo presencial/local usa as fontes brasileiras (Gupy e LinkedIn).
+    Fontes internacionais de
     vagas remotas só entram para cargos técnicos/remotos, para não poluir a
     busca de limpeza, cozinha, vendas etc. com vagas tech de outro país.
     """
     texto = normalizar(cargo)
     if cidade and not any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
-        return ["gupy"]
+        return ["gupy", "linkedin"]
     if any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
         return list(BUSCADORES)
-    return ["gupy"]
+    return ["gupy", "linkedin"]
 
 
 def _anos_experiencia_pedidos(descricao: str) -> int | None:
@@ -782,15 +797,102 @@ def buscar_gupy(termo, *, sessao=None, timeout=TIMEOUT_SEGUNDOS):
     return normalizadas
 
 
+def _texto_html(fragmento: str) -> str:
+    """Extrai texto legível de um fragmento HTML de cartão de vaga."""
+    sem_tags = re.sub(r"<[^>]+>", " ", fragmento or "")
+    return re.sub(r"\s+", " ", html.unescape(sem_tags)).strip()
+
+
+def _campo_cartao(cartao: str, classe: str) -> str:
+    achado = re.search(
+        r'class="[^"]*' + re.escape(classe) + r'[^"]*"[^>]*>(.*?)</', cartao, re.S
+    )
+    return _texto_html(achado.group(1)) if achado else ""
+
+
+def analisar_cartoes_linkedin(pagina: str) -> list[dict[str, Any]]:
+    """Converte os cartões HTML da busca pública do LinkedIn no formato comum.
+
+    O cartão de visitante traz título, empresa, local, data e link, mas não
+    a descrição completa; a aderência é pontuada pelo título e pelo local.
+    Links são limpos dos parâmetros de rastreamento da busca.
+    """
+    vagas = []
+    for cartao in re.split(r'data-entity-urn="urn:li:jobPosting:', pagina)[1:]:
+        titulo = _campo_cartao(cartao, "base-search-card__title")
+        if not titulo:
+            continue
+        link_achado = re.search(
+            r'href="(https://www\.linkedin\.com/jobs/view/[^"?]+)', cartao
+        )
+        data_achado = re.search(r'datetime="(\d{4}-\d{2}-\d{2})"', cartao)
+        vagas.append(
+            {
+                "title": titulo,
+                "company_name": _campo_cartao(cartao, "base-search-card__subtitle"),
+                "category": "",
+                "tags": [],
+                "job_type": "",
+                "publication_date": data_achado.group(1) if data_achado else "",
+                "candidate_required_location": _campo_cartao(
+                    cartao, "job-search-card__location"
+                )
+                or "Brasil",
+                "salary": _campo_cartao(cartao, "job-search-card__salary-info"),
+                "description": "",
+                "url": html.unescape(link_achado.group(1)) if link_achado else "",
+                "fonte": "LinkedIn",
+            }
+        )
+    return vagas
+
+
+def buscar_linkedin(termo, *, sessao=None, timeout=TIMEOUT_SEGUNDOS):
+    """Consulta a busca pública de vagas do LinkedIn, sem login.
+
+    Uma única requisição por termo, restrita ao Brasil. Se o LinkedIn
+    responder 403 ou 429, o erro sobe para ``buscar_vagas`` registrar e as
+    outras fontes continuam; nada tenta contornar o bloqueio.
+    """
+    cliente = sessao or requests.Session()
+    resposta = cliente.get(
+        FONTES["linkedin"],
+        params={
+            "keywords": termo,
+            "location": "Brasil",
+            "geoId": LINKEDIN_GEO_BRASIL,
+            "start": 0,
+        },
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+            ),
+            "Accept-Language": "pt-BR,pt;q=0.9",
+        },
+        timeout=timeout,
+    )
+    resposta.raise_for_status()
+    return analisar_cartoes_linkedin(resposta.text)
+
+
 BUSCADORES = {
     "remotive": buscar_remotive,
     "himalayas": buscar_himalayas,
     "remoteok": buscar_remoteok,
     "gupy": buscar_gupy,
+    "linkedin": buscar_linkedin,
 }
 
 
-def buscar_vagas(termo, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS):
+def linkedin_desligado(sem_linkedin: bool = False) -> bool:
+    """A fonte LinkedIn pode ser desligada por flag ou variável de ambiente."""
+    return sem_linkedin or os.environ.get("COLETOR_SEM_LINKEDIN") == "1"
+
+
+def buscar_vagas(
+    termo, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS, sem_linkedin=False
+):
     """Busca nas fontes escolhidas; uma fonte fora do ar não derruba as outras.
 
     Devolve (vagas, erros), onde erros é uma lista de mensagens por fonte.
@@ -800,6 +902,8 @@ def buscar_vagas(termo, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS)
         if fonte == "todas"
         else ([fonte] if isinstance(fonte, str) else list(fonte))
     )
+    if linkedin_desligado(sem_linkedin):
+        nomes = [nome for nome in nomes if nome != "linkedin"]
     cliente = sessao or requests.Session()
     vagas, erros = [], []
     for nome in nomes:
@@ -814,35 +918,71 @@ def buscar_vagas(termo, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS)
     return vagas, erros
 
 
-def buscar_varios_termos(termos, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS):
+def buscar_varios_termos(
+    termos,
+    *,
+    fonte="todas",
+    sessao=None,
+    timeout=TIMEOUT_SEGUNDOS,
+    sem_linkedin=False,
+    pausa_linkedin=LINKEDIN_PAUSA_SEGUNDOS,
+):
     """Busca vários termos juntando tudo sem duplicar.
 
     Fontes sem busca no servidor (Remote OK) são consultadas uma vez só.
+    O LinkedIn limita a taxa com agressividade, então entra no máximo nos
+    primeiros termos da coleta, com pausa entre consultas, e para no
+    primeiro bloqueio (403/429) sem tentar de novo.
     """
     cliente = sessao or requests.Session()
     todas, erros = [], []
     vistos = set()
-    for termo in termos:
-        fontes_termo = fonte
-        if fonte == "todas":
-            fontes_termo = [nome for nome in BUSCADORES if nome != "remoteok"]
-        vagas, falhas = buscar_vagas(termo, fonte=fontes_termo, sessao=cliente, timeout=timeout)
-        erros.extend(falhas)
+
+    def juntar(vagas):
         for vaga in vagas:
             chave = vaga.get("url") or vaga.get("title")
             if chave not in vistos:
                 vistos.add(chave)
                 todas.append(vaga)
+
+    for termo in termos:
+        fontes_termo = fonte
+        if fonte == "todas":
+            fontes_termo = [nome for nome in BUSCADORES if nome not in ("remoteok", "linkedin")]
+        elif fonte == "linkedin":
+            fontes_termo = []
+        elif isinstance(fonte, (list, tuple)):
+            fontes_termo = [nome for nome in fonte if nome != "linkedin"]
+        if fontes_termo:
+            vagas, falhas = buscar_vagas(
+                termo,
+                fonte=fontes_termo,
+                sessao=cliente,
+                timeout=timeout,
+                sem_linkedin=sem_linkedin,
+            )
+            erros.extend(falhas)
+            juntar(vagas)
     if fonte == "todas" or fonte == "remoteok":
         vagas, falhas = buscar_vagas(
             termos[0] if termos else "", fonte="remoteok", sessao=cliente, timeout=timeout
         )
         erros.extend(falhas)
-        for vaga in vagas:
-            chave = vaga.get("url") or vaga.get("title")
-            if chave not in vistos:
-                vistos.add(chave)
-                todas.append(vaga)
+        juntar(vagas)
+    quer_linkedin = fonte in ("todas", "linkedin") or (
+        isinstance(fonte, (list, tuple)) and "linkedin" in fonte
+    )
+    if quer_linkedin and not linkedin_desligado(sem_linkedin):
+        for indice, termo in enumerate(termos[:LINKEDIN_MAX_TERMOS_POR_COLETA]):
+            if indice and pausa_linkedin:
+                time.sleep(pausa_linkedin)
+            vagas, falhas = buscar_vagas(
+                termo, fonte="linkedin", sessao=cliente, timeout=timeout
+            )
+            erros.extend(falhas)
+            juntar(vagas)
+            if any("429" in falha or "403" in falha for falha in falhas):
+                break
     return todas, erros
 
 
@@ -937,6 +1077,8 @@ def canal_de_envio(vaga: Mapping[str, Any]) -> str:
         return "email"
     if "gupy" in fonte or "gupy.io" in link:
         return "formulario_gupy"
+    if "linkedin" in fonte or "linkedin.com" in link:
+        return "formulario_linkedin"
     return "formulario_externo"
 
 
@@ -1220,6 +1362,12 @@ def montar_parser() -> argparse.ArgumentParser:
         help="fonte das vagas (padrão: automática pelo cargo; trilhas usam todas)",
     )
     parser.add_argument(
+        "--sem-linkedin",
+        action="store_true",
+        help="não consulta o LinkedIn nesta coleta (também vale "
+        "COLETOR_SEM_LINKEDIN=1)",
+    )
+    parser.add_argument(
         "--sem-filtro",
         action="store_true",
         help="não descarta vagas de baixa relevância ou aderência (apenas ordena)",
@@ -1297,7 +1445,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     )
     print(f"A procurar vagas para: {rotulo or termos[0]}...")
-    brutas, erros = buscar_varios_termos(termos, fonte=fonte)
+    brutas, erros = buscar_varios_termos(
+        termos, fonte=fonte, sem_linkedin=args.sem_linkedin
+    )
     for erro in sorted(set(erros)):
         print(f"Aviso: fonte indisponível ({erro}).", file=sys.stderr)
     if not brutas and erros:

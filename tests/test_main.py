@@ -185,6 +185,7 @@ class TestOutrasFontes(unittest.TestCase):
             resposta,
             Mock(json=Mock(return_value=[]), raise_for_status=Mock()),
             Mock(json=Mock(return_value={}), raise_for_status=Mock()),
+            Mock(text="", raise_for_status=Mock()),
         ]
         vagas, erros = main.buscar_vagas("python", sessao=sessao)
         self.assertEqual(len(vagas), 1)
@@ -376,7 +377,10 @@ class TestPerfilGenerico(unittest.TestCase):
         self.assertIn("servicos gerais", termos)
 
     def test_fontes_locais_para_cargo_presencial(self):
-        self.assertEqual(main.fontes_para_cargo("auxiliar de limpeza", "Porto Alegre"), ["gupy"])
+        self.assertEqual(
+            main.fontes_para_cargo("auxiliar de limpeza", "Porto Alegre"),
+            ["gupy", "linkedin"],
+        )
         self.assertIn("remotive", main.fontes_para_cargo("desenvolvedor python"))
 
     def test_aderencia_generica_prioriza_cargo_e_cidade(self):
@@ -464,3 +468,129 @@ class TestEnvioAutorizado(unittest.TestCase):
             self.assertEqual(fila[0]["status"], "autorizado_envio")
             destino = main.salvar_fila_envios(fila, Path(pasta) / "fila.json")
             self.assertIn("autorizado_envio", destino.read_text(encoding="utf-8"))
+
+
+CARTAO_LINKEDIN = """
+<li>
+  <div class="base-card base-search-card job-search-card"
+       data-entity-urn="urn:li:jobPosting:123">
+    <a class="base-card__full-link"
+       href="https://www.linkedin.com/jobs/view/dev-frontend-junior-at-empresa-123?position=1&amp;refId=abc">
+      <span class="sr-only">Desenvolvedor Frontend Júnior</span>
+    </a>
+    <h3 class="base-search-card__title">Desenvolvedor Frontend Júnior</h3>
+    <h4 class="base-search-card__subtitle">
+      <a href="https://www.linkedin.com/company/empresa">Empresa Exemplo</a>
+    </h4>
+    <span class="job-search-card__location">Porto Alegre, Rio Grande do Sul, Brasil</span>
+    <time class="job-search-card__listdate" datetime="2026-12-16">Há 1 dia</time>
+  </div>
+</li>
+"""
+
+
+class TestLinkedIn(unittest.TestCase):
+    def _sessao(self, texto=CARTAO_LINKEDIN):
+        resposta = Mock()
+        resposta.text = texto
+        sessao = Mock()
+        sessao.get.return_value = resposta
+        return sessao
+
+    def test_analisa_cartao_publico_e_limpa_link(self):
+        vagas = main.analisar_cartoes_linkedin(CARTAO_LINKEDIN)
+        self.assertEqual(len(vagas), 1)
+        vaga_linkedin = vagas[0]
+        self.assertEqual(vaga_linkedin["title"], "Desenvolvedor Frontend Júnior")
+        self.assertEqual(vaga_linkedin["company_name"], "Empresa Exemplo")
+        self.assertIn("Porto Alegre", vaga_linkedin["candidate_required_location"])
+        self.assertEqual(vaga_linkedin["publication_date"], "2026-12-16")
+        self.assertEqual(vaga_linkedin["fonte"], "LinkedIn")
+        self.assertEqual(
+            vaga_linkedin["url"],
+            "https://www.linkedin.com/jobs/view/dev-frontend-junior-at-empresa-123",
+        )
+
+    def test_busca_publica_sem_login_restrita_ao_brasil(self):
+        sessao = self._sessao()
+        vagas = main.buscar_linkedin("frontend junior", sessao=sessao)
+        self.assertEqual(len(vagas), 1)
+        args, kwargs = sessao.get.call_args
+        self.assertIn("jobs-guest", args[0])
+        self.assertEqual(kwargs["params"]["keywords"], "frontend junior")
+        self.assertEqual(kwargs["params"]["geoId"], main.LINKEDIN_GEO_BRASIL)
+        self.assertNotIn("Authorization", kwargs["headers"])
+        self.assertNotIn("Cookie", kwargs["headers"])
+
+    def test_pagina_sem_cartoes_devolve_lista_vazia(self):
+        self.assertEqual(main.analisar_cartoes_linkedin("<html>login</html>"), [])
+
+    def test_bloqueio_429_vira_erro_sem_derrubar_coleta(self):
+        sessao = Mock()
+        resposta = Mock()
+        resposta.raise_for_status.side_effect = main.requests.exceptions.HTTPError(
+            "429 Client Error: Too Many Requests"
+        )
+        sessao.get.return_value = resposta
+        vagas, erros = main.buscar_vagas("frontend", fonte="linkedin", sessao=sessao)
+        self.assertEqual(vagas, [])
+        self.assertEqual(len(erros), 1)
+        self.assertIn("429", erros[0])
+
+    def test_fonte_desligavel_por_flag_e_ambiente(self):
+        sessao = self._sessao()
+        vagas, erros = main.buscar_vagas(
+            "frontend", fonte="linkedin", sessao=sessao, sem_linkedin=True
+        )
+        self.assertEqual((vagas, erros), ([], []))
+        sessao.get.assert_not_called()
+        with unittest.mock.patch.dict("os.environ", {"COLETOR_SEM_LINKEDIN": "1"}):
+            self.assertTrue(main.linkedin_desligado())
+
+    def test_coleta_limita_termos_e_para_no_bloqueio(self):
+        chamadas = []
+
+        def responder(url, **kwargs):
+            chamadas.append(kwargs["params"]["keywords"])
+            resposta = Mock()
+            if len(chamadas) == 2:
+                resposta.raise_for_status.side_effect = (
+                    main.requests.exceptions.HTTPError("429 Too Many Requests")
+                )
+            resposta.text = CARTAO_LINKEDIN
+            return resposta
+
+        sessao = Mock()
+        sessao.get.side_effect = responder
+        termos = [f"termo {i}" for i in range(6)]
+        vagas, erros = main.buscar_varios_termos(
+            termos, fonte="linkedin", sessao=sessao, pausa_linkedin=0
+        )
+        # Para no primeiro 429: nao consulta os termos restantes.
+        self.assertEqual(chamadas, ["termo 0", "termo 1"])
+        self.assertEqual(len(vagas), 1)
+        self.assertTrue(any("429" in erro for erro in erros))
+
+    def test_vaga_linkedin_pontua_e_deduplica_com_gupy(self):
+        do_linkedin = main.analisar_cartoes_linkedin(CARTAO_LINKEDIN)
+        da_gupy = [
+            vaga(
+                title="Desenvolvedor Frontend Júnior",
+                company_name="Empresa Exemplo",
+                candidate_required_location="Remoto (Brasil)",
+                url="https://empresa.gupy.io/job/1",
+                fonte="Gupy",
+            )
+        ]
+        resultado = main.filtrar_e_ordenar(
+            do_linkedin + da_gupy,
+            "frontend junior",
+            perfil=main.carregar_perfil(),
+            trilha="frontend-junior",
+        )
+        self.assertEqual(len(resultado), 1)
+        self.assertEqual(resultado[0]["Fonte"], "LinkedIn")
+        self.assertGreater(resultado[0]["Aderência"], 15)
+        self.assertEqual(
+            main.canal_de_envio(resultado[0]), "formulario_linkedin"
+        )

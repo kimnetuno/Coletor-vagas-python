@@ -1,7 +1,8 @@
 # Coletor de Vagas Python
 
-Coletor de vagas em Python que busca em quatro fontes públicas —
-[Gupy](https://portal.gupy.io) (vagas brasileiras), [Remotive](https://remotive.com),
+Coletor de vagas em Python que busca em cinco fontes públicas —
+[Gupy](https://portal.gupy.io) e [LinkedIn](https://www.linkedin.com/jobs)
+(vagas brasileiras), [Remotive](https://remotive.com),
 [Himalayas](https://himalayas.app) e [Remote OK](https://remoteok.com) — e ordena
 os resultados pela **aderência ao perfil de quem está procurando**, não só pela
 palavra-chave. Cada vaga recebe uma pontuação com os motivos ("React no título",
@@ -65,10 +66,10 @@ Como a pontuação genérica funciona:
 - **Termos a evitar** (`--evitar`) derrubam vagas com aquele termo no título;
   alguns já vêm prontos, como evitar "auxiliar" e "visitador" ao buscar
   médico.
-- **Fontes por tipo de cargo**: cargo presencial/local busca só na fonte
-  brasileira (Gupy), para não misturar vaga de limpeza com vaga tech remota
-  internacional; cargo técnico/remoto usa as quatro fontes. Dá para forçar
-  com `--fonte`.
+- **Fontes por tipo de cargo**: cargo presencial/local busca nas fontes
+  brasileiras (Gupy e LinkedIn), para não misturar vaga de limpeza com vaga
+  tech remota internacional; cargo técnico/remoto usa as cinco fontes. Dá
+  para forçar com `--fonte`.
 
 Exemplos de perfis fictícios ficam em `perfis-exemplo/`.
 
@@ -94,9 +95,16 @@ criada e o coletor apenas mostra as vagas.
 
 ## O que ele faz
 
-- Busca em quatro fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
+- Busca em cinco fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
   cair, as outras continuam. A origem de cada vaga fica na coluna **Fonte**,
   sempre com o link original do anúncio.
+- O LinkedIn entra pela busca pública de visitante, sem login e sem usar a
+  conta de quem procura. Como ele limita a taxa com agressividade (responde
+  429 rápido), a coleta consulta no máximo 3 termos por vez nessa fonte, com
+  pausa entre consultas, e para no primeiro bloqueio sem tentar contornar.
+  Dá para desligar com `--sem-linkedin` ou `COLETOR_SEM_LINKEDIN=1`. O cartão
+  público não traz a descrição completa, então a aderência dessas vagas é
+  pontuada pelo título e pelo local.
 - Pontua relevância do termo e aderência ao perfil, com motivos e alertas.
 - Filtra por categoria, localização e aderência mínima; remove duplicadas.
 - Salva em CSV com título, empresa, tipo, localização, data, salário (quando
@@ -143,6 +151,10 @@ python main.py --perfil frontend-junior --historico --dashboard
 
 # Busca livre por um termo, só na Gupy (vagas brasileiras)
 python main.py react --fonte gupy
+
+# Só no LinkedIn, ou coleta completa sem ele
+python main.py "frontend junior" --fonte linkedin
+python main.py --perfil todas --sem-linkedin
 
 # Só vagas que aceitam Brasil ou o mundo todo
 python main.py python --localizacao Brazil
@@ -193,6 +205,10 @@ testes com cobertura a cada push e pull request.
 - As fontes internacionais têm poucas vagas júnior e nem toda vaga aceita
   pessoas no Brasil; a Gupy cobre melhor estágio, trainee e vagas locais,
   mas a busca dela olha principalmente o título do anúncio.
+- O LinkedIn não tem API pública de vagas: a busca de visitante funciona,
+  mas limita a taxa (429) já em consultas seguidas, por isso a fonte é
+  conservadora e desligável. Alternativa futura, com autorização da pessoa:
+  ler os alertas de vaga do LinkedIn que chegam por e-mail.
 - A pontuação é uma heurística de palavras, não um modelo de linguagem:
   ela ajuda a priorizar a leitura, não substitui ler o anúncio.
 - Ideias futuras: exportar em JSON, agendar a coleta diária, registrar a
@@ -201,6 +217,7 @@ testes com cobertura a cada push e pull request.
 ## Licença e fontes
 
 Uso livre para estudo. Os dados das vagas pertencem às fontes (Gupy,
-Remotive, Himalayas e Remote OK) e às empresas anunciantes; o coletor sempre
+LinkedIn, Remotive, Himalayas e Remote OK) e às empresas anunciantes; o
+coletor sempre
 mantém o link original de cada vaga. Respeite os termos de uso de cada fonte
 ao reutilizar este código e evite coletas excessivas.
