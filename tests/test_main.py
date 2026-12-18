@@ -185,6 +185,7 @@ class TestOutrasFontes(unittest.TestCase):
             resposta,
             Mock(json=Mock(return_value=[]), raise_for_status=Mock()),
             Mock(json=Mock(return_value={}), raise_for_status=Mock()),
+            Mock(json=Mock(return_value={"jobs": []}), raise_for_status=Mock()),
             Mock(text="", raise_for_status=Mock()),
         ]
         vagas, erros = main.buscar_vagas("python", sessao=sessao)
@@ -379,9 +380,10 @@ class TestPerfilGenerico(unittest.TestCase):
     def test_fontes_locais_para_cargo_presencial(self):
         self.assertEqual(
             main.fontes_para_cargo("auxiliar de limpeza", "Porto Alegre"),
-            ["gupy", "linkedin"],
+            ["gupy", "adzuna", "linkedin"],
         )
         self.assertIn("remotive", main.fontes_para_cargo("desenvolvedor python"))
+        self.assertIn("jobicy", main.fontes_para_cargo("desenvolvedor python"))
 
     def test_aderencia_generica_prioriza_cargo_e_cidade(self):
         perfil = main.criar_perfil_generico(
@@ -468,6 +470,212 @@ class TestEnvioAutorizado(unittest.TestCase):
             self.assertEqual(fila[0]["status"], "autorizado_envio")
             destino = main.salvar_fila_envios(fila, Path(pasta) / "fila.json")
             self.assertIn("autorizado_envio", destino.read_text(encoding="utf-8"))
+
+
+class TestNovasFontes(unittest.TestCase):
+    def _sessao(self, dados):
+        resposta = Mock()
+        resposta.json.return_value = dados
+        sessao = Mock()
+        sessao.get.return_value = resposta
+        return sessao
+
+    def test_jobicy_normaliza_latam_e_preserva_atribuicao(self):
+        sessao = self._sessao(
+            {
+                "jobs": [
+                    {
+                        "jobTitle": "Junior Frontend Developer",
+                        "companyName": "Empresa Remota",
+                        "jobIndustry": ["Engineering"],
+                        "jobType": ["Full-Time"],
+                        "jobLevel": "Junior",
+                        "jobGeo": "LATAM",
+                        "pubDate": "2026-12-17T10:00:00+00:00",
+                        "salaryMin": 30000,
+                        "salaryMax": 45000,
+                        "salaryCurrency": "USD",
+                        "salaryPeriod": "yearly",
+                        "jobDescription": "<p>React e JavaScript.</p>",
+                        "url": "https://jobicy.com/jobs/exemplo",
+                    }
+                ]
+            }
+        )
+        vagas = main.buscar_jobicy("react", sessao=sessao)
+        self.assertEqual(vagas[0]["fonte"], "Jobicy")
+        self.assertEqual(vagas[0]["candidate_required_location"], "Remote - LATAM")
+        self.assertIn("Junior", vagas[0]["job_type"])
+        self.assertEqual(vagas[0]["url"], "https://jobicy.com/jobs/exemplo")
+        _, kwargs = sessao.get.call_args
+        self.assertEqual(kwargs["params"]["geo"], "latam,anywhere")
+        self.assertEqual(kwargs["params"]["tag"], "react")
+
+
+    def test_internal_nao_vira_estagio_e_senior_e_detectado(self):
+        vaga = {
+            "title": "Senior Software Engineer, Internal Tools",
+            "job_type": "Full-Time Senior",
+        }
+        self.assertEqual(main.detectar_nivel(vaga), "Sênior")
+
+    def test_adzuna_normaliza_brasil_com_credenciais_do_ambiente(self):
+        sessao = self._sessao(
+            {
+                "results": [
+                    {
+                        "title": "Auxiliar de Limpeza",
+                        "company": {"display_name": "Empresa Local"},
+                        "category": {"label": "Trabalhos gerais"},
+                        "contract_type": "permanent",
+                        "contract_time": "full_time",
+                        "created": "2026-12-17T10:00:00Z",
+                        "location": {"display_name": "Porto Alegre, Rio Grande do Sul"},
+                        "salary_min": 24000,
+                        "salary_max": 30000,
+                        "salary_is_predicted": 1,
+                        "description": "Limpeza e organização.",
+                        "redirect_url": "https://www.adzuna.com.br/exemplo",
+                    }
+                ]
+            }
+        )
+        ambiente = {"ADZUNA_APP_ID": "id-teste", "ADZUNA_APP_KEY": "chave-teste"}
+        with unittest.mock.patch.dict("os.environ", ambiente):
+            vagas = main.buscar_adzuna("auxiliar de limpeza", sessao=sessao)
+        self.assertEqual(vagas[0]["fonte"], "Adzuna")
+        self.assertIn("Porto Alegre", vagas[0]["candidate_required_location"])
+        self.assertIn("estimado", vagas[0]["salary"])
+        _, kwargs = sessao.get.call_args
+        self.assertEqual(kwargs["params"]["what"], "auxiliar de limpeza")
+
+    def test_adzuna_sem_credenciais_e_pulada_na_coleta_completa(self):
+        sessao = Mock()
+        with unittest.mock.patch.dict("os.environ", {}, clear=True):
+            vagas, erros = main.buscar_vagas(
+                "python", fonte=["adzuna"], sessao=sessao
+            )
+            self.assertEqual(vagas, [])
+            self.assertIn("ADZUNA_APP_ID", erros[0])
+            sessao.get.assert_not_called()
+
+    def test_erro_adzuna_nao_vaza_credenciais(self):
+        sessao = Mock()
+        sessao.get.side_effect = main.requests.exceptions.ConnectionError(
+            "falha https://api.adzuna.com/?app_id=id-secreto&app_key=chave-secreta"
+        )
+        ambiente = {"ADZUNA_APP_ID": "id-secreto", "ADZUNA_APP_KEY": "chave-secreta"}
+        with unittest.mock.patch.dict("os.environ", ambiente):
+            _, erros = main.buscar_vagas("python", fonte="adzuna", sessao=sessao)
+        self.assertNotIn("id-secreto", erros[0])
+        self.assertNotIn("chave-secreta", erros[0])
+        self.assertIn("[oculto]", erros[0])
+
+    def test_fontes_desligaveis_por_flag_e_ambiente(self):
+        sessao = Mock()
+        vagas, erros = main.buscar_vagas(
+            "react", fonte="jobicy", sessao=sessao, sem_fontes=["jobicy"]
+        )
+        self.assertEqual((vagas, erros), ([], []))
+        sessao.get.assert_not_called()
+        with unittest.mock.patch.dict(
+            "os.environ", {"COLETOR_SEM_FONTES": "jobicy,adzuna"}
+        ):
+            self.assertEqual(
+                main.fontes_desligadas(), {"jobicy", "adzuna"}
+            )
+
+    def test_ats_normaliza_greenhouse_lever_e_ashby(self):
+        respostas = [
+            {
+                "jobs": [
+                    {
+                        "title": "Frontend Developer",
+                        "departments": [{"name": "Engineering"}],
+                        "location": {"name": "Remote - Brazil"},
+                        "first_published": "2026-12-16T10:00:00Z",
+                        "absolute_url": "https://boards.greenhouse.io/exemplo/1",
+                    }
+                ]
+            },
+            [
+                {
+                    "text": "Junior Python Developer",
+                    "categories": {
+                        "team": "Engineering",
+                        "location": "Remote - Brazil",
+                        "commitment": "Full-time",
+                    },
+                    "workplaceType": "remote",
+                    "createdAt": 1797094378000,
+                    "descriptionPlain": "Python e testes.",
+                    "hostedUrl": "https://jobs.lever.co/exemplo/1",
+                }
+            ],
+            {
+                "jobs": [
+                    {
+                        "title": "QA Analyst",
+                        "department": "Quality",
+                        "location": "Brazil",
+                        "workplaceType": "Remote",
+                        "employmentType": "FullTime",
+                        "publishedAt": "2026-12-17T10:00:00Z",
+                        "descriptionHtml": "<p>Testes automatizados.</p>",
+                        "jobUrl": "https://jobs.ashbyhq.com/exemplo/1",
+                        "isListed": True,
+                    },
+                    {
+                        "title": "Vaga oculta",
+                        "isListed": False,
+                        "jobUrl": "https://jobs.ashbyhq.com/exemplo/2",
+                    },
+                ]
+            },
+        ]
+        sessao = Mock()
+        sessao.get.side_effect = [
+            Mock(json=Mock(return_value=dados), raise_for_status=Mock())
+            for dados in respostas
+        ]
+        vagas = main.buscar_ats(
+            sessao=sessao,
+            quadros=["greenhouse:empresa-a", "lever:empresa-b", "ashby:empresa-c"],
+        )
+        self.assertEqual(
+            [vaga["fonte"] for vaga in vagas], ["Greenhouse", "Lever", "Ashby"]
+        )
+        self.assertEqual(len(vagas), 3)
+        self.assertIn("Brazil", vagas[1]["candidate_required_location"])
+
+    def test_ats_para_no_primeiro_bloqueio(self):
+        chamadas = []
+
+        def responder(url, **kwargs):
+            chamadas.append(url)
+            resposta = Mock()
+            resposta.raise_for_status.side_effect = (
+                main.requests.exceptions.HTTPError("429 Too Many Requests")
+            )
+            return resposta
+
+        sessao = Mock()
+        sessao.get.side_effect = responder
+        vagas, erros = main.buscar_vagas(
+            "python",
+            fonte="ats",
+            sessao=sessao,
+            quadros_ats=["lever:empresa-a", "ashby:empresa-b"],
+        )
+        self.assertEqual(vagas, [])
+        self.assertEqual(len(chamadas), 1)
+        self.assertTrue(any("429" in erro for erro in erros))
+
+    def test_ats_sem_quadros_e_erro_claro_quando_pedido(self):
+        with unittest.mock.patch.dict("os.environ", {}, clear=True):
+            vagas, erros = main.buscar_vagas("python", fonte="ats", sessao=Mock())
+        self.assertEqual(vagas, [])
+        self.assertIn("--quadro-ats", erros[0])
 
 
 CARTAO_LINKEDIN = """

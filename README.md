@@ -1,9 +1,12 @@
 # Coletor de Vagas Python
 
-Coletor de vagas em Python que busca em cinco fontes públicas —
-[Gupy](https://portal.gupy.io) e [LinkedIn](https://www.linkedin.com/jobs)
-(vagas brasileiras), [Remotive](https://remotive.com),
-[Himalayas](https://himalayas.app) e [Remote OK](https://remoteok.com) — e ordena
+Coletor de vagas em Python que busca em fontes públicas e APIs abertas —
+[Gupy](https://portal.gupy.io), [Adzuna Brasil](https://www.adzuna.com.br)
+(opcional, com chave gratuita) e [LinkedIn](https://www.linkedin.com/jobs)
+para vagas brasileiras; [Remotive](https://remotive.com),
+[Himalayas](https://himalayas.app), [Remote OK](https://remoteok.com) e
+[Jobicy](https://jobicy.com) para vagas remotas; e quadros públicos de
+carreiras no Greenhouse, Lever e Ashby quando configurados — e ordena
 os resultados pela **aderência ao perfil de quem está procurando**, não só pela
 palavra-chave. Cada vaga recebe uma pontuação com os motivos ("React no título",
 "nível júnior", "aceita Brasil") e os alertas ("nível sênior", "pede 5+ anos"),
@@ -67,9 +70,10 @@ Como a pontuação genérica funciona:
   alguns já vêm prontos, como evitar "auxiliar" e "visitador" ao buscar
   médico.
 - **Fontes por tipo de cargo**: cargo presencial/local busca nas fontes
-  brasileiras (Gupy e LinkedIn), para não misturar vaga de limpeza com vaga
-  tech remota internacional; cargo técnico/remoto usa as cinco fontes. Dá
-  para forçar com `--fonte`.
+  brasileiras (Gupy, Adzuna quando configurada e LinkedIn), para não
+  misturar busca local com vaga tech remota internacional; cargo
+  técnico/remoto usa também as fontes remotas. Dá para forçar com
+  `--fonte` e desligar qualquer uma com `--sem-fonte`.
 
 Exemplos de perfis fictícios ficam em `perfis-exemplo/`.
 
@@ -95,9 +99,24 @@ criada e o coletor apenas mostra as vagas.
 
 ## O que ele faz
 
-- Busca em cinco fontes ao mesmo tempo (ou em uma só, com `--fonte`); se uma
-  cair, as outras continuam. A origem de cada vaga fica na coluna **Fonte**,
-  sempre com o link original do anúncio.
+- Busca em várias fontes ao mesmo tempo (ou em uma só, com `--fonte`); se
+  uma cair, as outras continuam. A origem de cada vaga fica na coluna
+  **Fonte**, sempre com o link original do anúncio. Qualquer fonte pode ser
+  desligada com `--sem-fonte FONTE` (pode repetir) ou
+  `COLETOR_SEM_FONTES=jobicy,adzuna`.
+- A **Jobicy** entra pela API pública documentada, sem chave, só com vagas
+  elegíveis para LATAM ou qualquer lugar do mundo. O crédito à Jobicy e o
+  link para a vaga original são preservados.
+- A **Adzuna Brasil** cobre qualquer profissão e cidade, mas exige
+  `app_id` e `app_key` gratuitos nas variáveis `ADZUNA_APP_ID` e
+  `ADZUNA_APP_KEY`. Sem as variáveis, ela é pulada na coleta completa;
+  credenciais nunca ficam no código nem aparecem nas mensagens de erro.
+- **Quadros ATS públicos** (Greenhouse, Lever e Ashby) acompanham empresas
+  escolhidas pela pessoa, por exemplo `--quadro-ats lever:loadsmart` ou
+  `--quadro-ats ashby:truelogic` (pode repetir; também vale
+  `COLETOR_QUADROS_ATS`). Não existe busca global nesses sistemas: cada
+  quadro é a página de carreiras de uma empresa. Em bloqueio 403/429, os
+  quadros restantes param sem tentar contornar.
 - O LinkedIn entra pela busca pública de visitante, sem login e sem usar a
   conta de quem procura. Como ele limita a taxa com agressividade (responde
   429 rápido), a coleta consulta no máximo 3 termos por vez nessa fonte, com
@@ -156,6 +175,16 @@ python main.py react --fonte gupy
 python main.py "frontend junior" --fonte linkedin
 python main.py --perfil todas --sem-linkedin
 
+# Jobicy (remoto LATAM), Adzuna Brasil e quadros de empresas escolhidas
+python main.py react --fonte jobicy
+ADZUNA_APP_ID=... ADZUNA_APP_KEY=... \
+  python main.py --cargo "auxiliar administrativo" --cidade "Porto Alegre"
+python main.py --perfil todas \
+  --quadro-ats lever:loadsmart --quadro-ats ashby:truelogic
+
+# Desligar fontes específicas numa coleta
+python main.py --perfil todas --sem-fonte jobicy --sem-fonte linkedin
+
 # Só vagas que aceitam Brasil ou o mundo todo
 python main.py python --localizacao Brazil
 
@@ -209,6 +238,10 @@ testes com cobertura a cada push e pull request.
   mas limita a taxa (429) já em consultas seguidas, por isso a fonte é
   conservadora e desligável. Alternativa futura, com autorização da pessoa:
   ler os alertas de vaga do LinkedIn que chegam por e-mail.
+- A Jobicy é internacional e o feed cobre os últimos 7 dias; a Adzuna
+  devolve só um trecho da descrição e o uso comercial contínuo pode exigir
+  licença própria, então ela fica opcional e desligável. Quadros ATS
+  dependem de uma lista de empresas mantida pela pessoa.
 - A pontuação é uma heurística de palavras, não um modelo de linguagem:
   ela ajuda a priorizar a leitura, não substitui ler o anúncio.
 - Ideias futuras: exportar em JSON, agendar a coleta diária, registrar a
@@ -217,7 +250,8 @@ testes com cobertura a cada push e pull request.
 ## Licença e fontes
 
 Uso livre para estudo. Os dados das vagas pertencem às fontes (Gupy,
-LinkedIn, Remotive, Himalayas e Remote OK) e às empresas anunciantes; o
+Adzuna, LinkedIn, Remotive, Himalayas, Remote OK, Jobicy e os quadros
+Greenhouse, Lever e Ashby) e às empresas anunciantes; o
 coletor sempre
 mantém o link original de cada vaga. Respeite os termos de uso de cada fonte
 ao reutilizar este código e evite coletas excessivas.
