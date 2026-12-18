@@ -30,6 +30,9 @@ FONTES = {
     "himalayas": "https://himalayas.app/jobs/api/search",
     "remoteok": "https://remoteok.com/api",
     "gupy": "https://portal.gupy.io/api/job-search/jobs",
+    "jobicy": "https://jobicy.com/api/jobs",
+    "adzuna": "https://api.adzuna.com/v1/api/jobs/br/search/1",
+    "ats": "",
     "linkedin": "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search",
 }
 USER_AGENT = "Coletor-vagas-python (https://github.com/kimnetuno/Coletor-vagas-python)"
@@ -46,6 +49,25 @@ SAIDA_PADRAO = "vagas_encontradas.csv"
 LINKEDIN_GEO_BRASIL = "106057199"
 LINKEDIN_MAX_TERMOS_POR_COLETA = 3
 LINKEDIN_PAUSA_SEGUNDOS = 2.0
+
+# Jobicy: API pública documentada, sem chave, vagas remotas dos últimos
+# 7 dias. O uso comercial é permitido com crédito à Jobicy e link para a
+# vaga original na Jobicy; por isso a fonte e o link são preservados.
+# Consultamos só elegibilidade LATAM/Anywhere para não poluir o Radar com
+# vagas restritas a outros países.
+JOBICY_GEO = "latam,anywhere"
+JOBICY_LIMITE_POR_TERMO = 50
+
+# Adzuna: cobre o Brasil e qualquer profissão, mas exige app_id/app_key
+# gratuitos. Sem as variáveis de ambiente a fonte é pulada em silêncio na
+# coleta completa; nunca colocamos credenciais no código nem nos erros.
+ADZUNA_LIMITE_POR_TERMO = 30
+
+# ATS: quadros públicos de empresas no Greenhouse, Lever e Ashby. Não há
+# busca global nessas plataformas: a pessoa informa os quadros que quer
+# acompanhar com --quadro-ats sistema:empresa (pode repetir) ou pela
+# variável COLETOR_QUADROS_ATS separada por vírgulas.
+SISTEMAS_ATS = {"greenhouse", "lever", "ashby"}
 
 CAMPOS_CSV = [
     "Título",
@@ -269,17 +291,17 @@ def criar_perfil_generico(
 def fontes_para_cargo(cargo: str, cidade: str | None = None) -> list[str]:
     """Escolhe fontes por tipo de cargo.
 
-    Cargo presencial/local usa as fontes brasileiras (Gupy e LinkedIn).
-    Fontes internacionais de
-    vagas remotas só entram para cargos técnicos/remotos, para não poluir a
-    busca de limpeza, cozinha, vendas etc. com vagas tech de outro país.
+    Cargo presencial/local usa as fontes brasileiras (Gupy, Adzuna quando
+    configurada e LinkedIn). Fontes internacionais de vagas remotas só
+    entram para cargos técnicos/remotos, para não poluir a busca local com
+    vagas tech de outro país.
     """
     texto = normalizar(cargo)
     if cidade and not any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
-        return ["gupy", "linkedin"]
+        return ["gupy", "adzuna", "linkedin"]
     if any(termo in texto for termo in CARGOS_REMOTOS_TECNICOS):
         return list(BUSCADORES)
-    return ["gupy", "linkedin"]
+    return ["gupy", "adzuna", "linkedin"]
 
 
 def _anos_experiencia_pedidos(descricao: str) -> int | None:
@@ -413,7 +435,9 @@ def detectar_nivel(vaga: Mapping[str, Any]) -> str:
         ("Sênior", ["senior", "sr.", "tech lead", "principal", "staff"]),
         ("Pleno", ["pleno", "mid-level", "mid level"]),
     ]:
-        if any(termo in texto for termo in termos):
+        if any(
+            re.search(rf"\b{re.escape(termo)}\b", texto) for termo in termos
+        ):
             return rotulo
     return "Não informado"
 
@@ -876,11 +900,392 @@ def buscar_linkedin(termo, *, sessao=None, timeout=TIMEOUT_SEGUNDOS):
     return analisar_cartoes_linkedin(resposta.text)
 
 
+def _lista_texto(valor: Any) -> list[str]:
+    """Normaliza campo que pode vir como texto, lista de textos ou objetos."""
+    if isinstance(valor, str):
+        return [valor] if valor.strip() else []
+    if isinstance(valor, (list, tuple)):
+        resultado = []
+        for item in valor:
+            if isinstance(item, Mapping):
+                texto = item.get("name") or item.get("label") or item.get("title") or ""
+            else:
+                texto = str(item or "")
+            if texto.strip():
+                resultado.append(texto.strip())
+        return resultado
+    return []
+
+
+def _salario_texto(minimo: Any, maximo: Any, moeda: Any = "", periodo: Any = "") -> str:
+    if not minimo and not maximo:
+        return ""
+    faixa = "-".join(str(v) for v in (minimo, maximo) if v not in (None, ""))
+    return " ".join(str(x) for x in (moeda, faixa, periodo) if x).strip()
+
+
+def buscar_jobicy(termo, *, sessao=None, timeout=TIMEOUT_SEGUNDOS):
+    """Consulta a API pública da Jobicy e normaliza vagas remotas LATAM.
+
+    A documentação permite uso comercial com crédito à Jobicy e link para
+    a página original; ambos são preservados em ``fonte`` e ``url``. Uma
+    requisição por termo, sem paginação agressiva: o feed cobre 7 dias e
+    a coleta diária não precisa varrer todas as páginas.
+    """
+    cliente = sessao or requests.Session()
+    params: dict[str, Any] = {
+        "count": JOBICY_LIMITE_POR_TERMO,
+        "geo": JOBICY_GEO,
+        "order": "match",
+    }
+    if len(str(termo or "").strip()) >= 2:
+        params["tag"] = termo
+    dados = _get_json(cliente, FONTES["jobicy"], params, timeout)
+    vagas = dados.get("jobs", []) if isinstance(dados, dict) else []
+    normalizadas = []
+    for vaga in vagas:
+        if not isinstance(vaga, dict) or not vaga.get("jobTitle"):
+            continue
+        geo = str(vaga.get("jobGeo") or "").strip()
+        if normalizar(geo) == "anywhere":
+            local = "Worldwide"
+        elif geo:
+            local = f"Remote - {geo}"
+        else:
+            local = "Remote"
+        nivel = str(vaga.get("jobLevel") or "").strip()
+        tipos = _lista_texto(vaga.get("jobType"))
+        if nivel and normalizar(nivel) != "any":
+            tipos.append(nivel)
+        normalizadas.append(
+            {
+                "title": vaga.get("jobTitle"),
+                "company_name": vaga.get("companyName") or "",
+                "category": ", ".join(_lista_texto(vaga.get("jobIndustry"))),
+                "tags": _lista_texto(vaga.get("jobIndustry")),
+                "job_type": ", ".join(tipos),
+                "publication_date": str(vaga.get("pubDate") or "")[:10],
+                "candidate_required_location": local,
+                "salary": _salario_texto(
+                    vaga.get("salaryMin"),
+                    vaga.get("salaryMax"),
+                    vaga.get("salaryCurrency"),
+                    vaga.get("salaryPeriod"),
+                ),
+                "description": vaga.get("jobDescription") or vaga.get("jobExcerpt") or "",
+                "url": vaga.get("url") or "",
+                "fonte": "Jobicy",
+            }
+        )
+    return normalizadas
+
+
+def credenciais_adzuna() -> tuple[str, str]:
+    """Lê as credenciais gratuitas da Adzuna do ambiente, sem expô-las."""
+    return (
+        os.environ.get("ADZUNA_APP_ID", "").strip(),
+        os.environ.get("ADZUNA_APP_KEY", "").strip(),
+    )
+
+
+def buscar_adzuna(termo, *, sessao=None, timeout=TIMEOUT_SEGUNDOS):
+    """Consulta a Adzuna Brasil, que cobre qualquer profissão.
+
+    A fonte só funciona com ``ADZUNA_APP_ID`` e ``ADZUNA_APP_KEY`` no
+    ambiente. A descrição retornada é um trecho curto, então a aderência
+    usa título, categoria, local e esse trecho, sem inventar o restante.
+    """
+    app_id, app_key = credenciais_adzuna()
+    if not app_id or not app_key:
+        raise ValueError(
+            "configure ADZUNA_APP_ID e ADZUNA_APP_KEY para usar a Adzuna"
+        )
+    cliente = sessao or requests.Session()
+    dados = _get_json(
+        cliente,
+        FONTES["adzuna"],
+        {
+            "app_id": app_id,
+            "app_key": app_key,
+            "what": termo,
+            "results_per_page": ADZUNA_LIMITE_POR_TERMO,
+            "sort_by": "date",
+            "max_days_old": 30,
+            "content-type": "application/json",
+        },
+        timeout,
+    )
+    vagas = dados.get("results", []) if isinstance(dados, dict) else []
+    normalizadas = []
+    for vaga in vagas:
+        if not isinstance(vaga, dict) or not vaga.get("title"):
+            continue
+        empresa = vaga.get("company") or {}
+        local = vaga.get("location") or {}
+        categoria = vaga.get("category") or {}
+        salario = _salario_texto(
+            vaga.get("salary_min"), vaga.get("salary_max"), "BRL", "ano"
+        )
+        if salario and vaga.get("salary_is_predicted"):
+            salario = f"{salario} (estimado)"
+        tipos = [
+            str(vaga.get(campo) or "").replace("_", " ")
+            for campo in ("contract_type", "contract_time")
+            if vaga.get(campo)
+        ]
+        normalizadas.append(
+            {
+                "title": _texto_html(str(vaga.get("title") or "")),
+                "company_name": empresa.get("display_name") or ""
+                if isinstance(empresa, Mapping)
+                else str(empresa),
+                "category": categoria.get("label") or ""
+                if isinstance(categoria, Mapping)
+                else str(categoria),
+                "tags": [],
+                "job_type": ", ".join(tipos),
+                "publication_date": str(vaga.get("created") or "")[:10],
+                "candidate_required_location": local.get("display_name") or "Brasil"
+                if isinstance(local, Mapping)
+                else str(local or "Brasil"),
+                "salary": salario,
+                "description": vaga.get("description") or "",
+                "url": vaga.get("redirect_url") or "",
+                "fonte": "Adzuna",
+            }
+        )
+    return normalizadas
+
+
+def quadros_ats_configurados(quadros: Sequence[str] | None = None) -> list[str]:
+    """Junta quadros ATS da CLI e do ambiente, sem duplicar."""
+    configurados = list(quadros or [])
+    configurados.extend(
+        item.strip()
+        for item in os.environ.get("COLETOR_QUADROS_ATS", "").split(",")
+        if item.strip()
+    )
+    resultado = []
+    for quadro in configurados:
+        limpo = str(quadro).strip()
+        if limpo and limpo not in resultado:
+            resultado.append(limpo)
+    return resultado
+
+
+def _empresa_do_quadro(slug: str) -> str:
+    return re.sub(r"[-_]+", " ", slug).strip().title()
+
+
+def _normalizar_greenhouse(dados: Any, slug: str) -> list[dict[str, Any]]:
+    vagas = dados.get("jobs", []) if isinstance(dados, dict) else []
+    resultado = []
+    for vaga in vagas:
+        if not isinstance(vaga, dict) or not vaga.get("title"):
+            continue
+        local = vaga.get("location") or {}
+        resultado.append(
+            {
+                "title": vaga.get("title"),
+                "company_name": _empresa_do_quadro(slug),
+                "category": ", ".join(_lista_texto(vaga.get("departments"))),
+                "tags": _lista_texto(vaga.get("departments")),
+                "job_type": "",
+                "publication_date": str(
+                    vaga.get("first_published") or vaga.get("updated_at") or ""
+                )[:10],
+                "candidate_required_location": local.get("name") or ""
+                if isinstance(local, Mapping)
+                else str(local),
+                "salary": "",
+                "description": html.unescape(str(vaga.get("content") or "")),
+                "url": vaga.get("absolute_url") or "",
+                "fonte": "Greenhouse",
+            }
+        )
+    return resultado
+
+
+def _normalizar_lever(dados: Any, slug: str) -> list[dict[str, Any]]:
+    from datetime import datetime
+
+    vagas = dados if isinstance(dados, list) else []
+    resultado = []
+    for vaga in vagas:
+        if not isinstance(vaga, dict) or not vaga.get("text"):
+            continue
+        categorias = vaga.get("categories") or {}
+        data = ""
+        if vaga.get("createdAt"):
+            try:
+                data = (
+                    datetime.fromtimestamp(int(vaga["createdAt"]) / 1000, tz=UTC)
+                    .date()
+                    .isoformat()
+                )
+            except (TypeError, ValueError, OSError):
+                data = ""
+        descricao = str(vaga.get("descriptionPlain") or vaga.get("description") or "")
+        for lista in vaga.get("lists") or []:
+            if isinstance(lista, Mapping):
+                descricao += " " + _texto_html(str(lista.get("content") or ""))
+        salario = vaga.get("salaryRange") or {}
+        resultado.append(
+            {
+                "title": vaga.get("text"),
+                "company_name": _empresa_do_quadro(slug),
+                "category": categorias.get("team") or categorias.get("department") or "",
+                "tags": _lista_texto(
+                    [categorias.get("team"), categorias.get("department")]
+                ),
+                "job_type": " ".join(
+                    str(x)
+                    for x in (
+                        categorias.get("commitment"),
+                        vaga.get("workplaceType"),
+                    )
+                    if x
+                ),
+                "publication_date": data,
+                "candidate_required_location": categorias.get("location") or "",
+                "salary": _salario_texto(
+                    salario.get("min"), salario.get("max"), salario.get("currency")
+                )
+                if isinstance(salario, Mapping)
+                else "",
+                "description": descricao,
+                "url": vaga.get("hostedUrl") or vaga.get("applyUrl") or "",
+                "fonte": "Lever",
+            }
+        )
+    return resultado
+
+
+def _normalizar_ashby(dados: Any, slug: str) -> list[dict[str, Any]]:
+    vagas = dados.get("jobs", []) if isinstance(dados, dict) else []
+    resultado = []
+    for vaga in vagas:
+        if not isinstance(vaga, dict) or not vaga.get("title"):
+            continue
+        if vaga.get("isListed") is False:
+            continue
+        locais = _lista_texto([vaga.get("location")])
+        locais.extend(_lista_texto(vaga.get("secondaryLocations")))
+        modelo = str(vaga.get("workplaceType") or "")
+        local = "; ".join(locais)
+        if modelo and normalizar(modelo) not in normalizar(local):
+            local = f"{local} ({modelo})" if local else modelo
+        compensacao = vaga.get("compensation") or {}
+        salario = ""
+        if isinstance(compensacao, Mapping):
+            salario = str(
+                compensacao.get("scrapeableCompensationSalarySummary")
+                or compensacao.get("compensationTierSummary")
+                or ""
+            )
+        resultado.append(
+            {
+                "title": vaga.get("title"),
+                "company_name": _empresa_do_quadro(slug),
+                "category": vaga.get("department") or vaga.get("team") or "",
+                "tags": _lista_texto([vaga.get("department"), vaga.get("team")]),
+                "job_type": " ".join(
+                    str(x)
+                    for x in (vaga.get("employmentType"), modelo)
+                    if x
+                ),
+                "publication_date": str(vaga.get("publishedAt") or "")[:10],
+                "candidate_required_location": local,
+                "salary": salario,
+                "description": vaga.get("descriptionHtml")
+                or vaga.get("descriptionPlain")
+                or "",
+                "url": vaga.get("jobUrl") or vaga.get("applyUrl") or "",
+                "fonte": "Ashby",
+            }
+        )
+    return resultado
+
+
+def _buscar_quadros_ats(
+    quadros: Sequence[str] | None = None,
+    *,
+    sessao=None,
+    timeout=TIMEOUT_SEGUNDOS,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Lê quadros públicos configurados, um pedido por empresa.
+
+    Greenhouse, Lever e Ashby não têm busca global: cada quadro é a página
+    de carreiras de uma empresa. Em 403/429 paramos os quadros restantes
+    sem tentar contornar; outros erros afetam só aquele quadro.
+    """
+    cliente = sessao or requests.Session()
+    vagas: list[dict[str, Any]] = []
+    erros: list[str] = []
+    for quadro in quadros_ats_configurados(quadros):
+        sistema, separador, slug = quadro.partition(":")
+        sistema = normalizar(sistema)
+        slug = slug.strip()
+        if not separador or sistema not in SISTEMAS_ATS or not slug:
+            erros.append(
+                f"ats: quadro inválido {quadro!r}; use greenhouse:empresa, "
+                "lever:empresa ou ashby:empresa"
+            )
+            continue
+        if sistema == "greenhouse":
+            url = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
+            params: dict[str, Any] = {}
+            normalizar_quadro = _normalizar_greenhouse
+        elif sistema == "lever":
+            url = f"https://api.lever.co/v0/postings/{slug}"
+            params = {"mode": "json"}
+            normalizar_quadro = _normalizar_lever
+        else:
+            url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+            params = {"includeCompensation": "true"}
+            normalizar_quadro = _normalizar_ashby
+        try:
+            dados = _get_json(cliente, url, params, timeout)
+        except requests.exceptions.Timeout:
+            erros.append(f"ats/{quadro}: demorou demais para responder")
+            continue
+        except requests.exceptions.RequestException as erro:
+            erros.append(f"ats/{quadro}: {erro}")
+            resposta = getattr(erro, "response", None)
+            status = getattr(resposta, "status_code", None)
+            if status in {403, 429} or "403" in str(erro) or "429" in str(erro):
+                break
+            continue
+        except ValueError:
+            erros.append(f"ats/{quadro}: resposta inválida")
+            continue
+        vagas.extend(normalizar_quadro(dados, slug))
+    return vagas, erros
+
+
+def buscar_ats(termo="", *, sessao=None, timeout=TIMEOUT_SEGUNDOS, quadros=None):
+    """Consulta os quadros ATS configurados; o termo filtra depois."""
+    configurados = quadros_ats_configurados(quadros)
+    if not configurados:
+        raise ValueError(
+            "configure --quadro-ats sistema:empresa ou COLETOR_QUADROS_ATS"
+        )
+    vagas, erros = _buscar_quadros_ats(
+        configurados, sessao=sessao, timeout=timeout
+    )
+    if erros and not vagas:
+        raise ValueError("; ".join(erros))
+    return vagas
+
+
 BUSCADORES = {
     "remotive": buscar_remotive,
     "himalayas": buscar_himalayas,
     "remoteok": buscar_remoteok,
     "gupy": buscar_gupy,
+    "jobicy": buscar_jobicy,
+    "adzuna": buscar_adzuna,
+    "ats": buscar_ats,
     "linkedin": buscar_linkedin,
 }
 
@@ -890,31 +1295,85 @@ def linkedin_desligado(sem_linkedin: bool = False) -> bool:
     return sem_linkedin or os.environ.get("COLETOR_SEM_LINKEDIN") == "1"
 
 
+def fontes_desligadas(
+    sem_linkedin: bool = False, sem_fontes: Sequence[str] | None = None
+) -> set[str]:
+    """Fontes desligadas por flag ou ambiente, incluindo o atalho LinkedIn."""
+    desligadas = {normalizar(nome) for nome in (sem_fontes or []) if nome}
+    desligadas.update(
+        normalizar(nome)
+        for nome in os.environ.get("COLETOR_SEM_FONTES", "").split(",")
+        if nome.strip()
+    )
+    if linkedin_desligado(sem_linkedin):
+        desligadas.add("linkedin")
+    return desligadas
+
+
+def _erro_sem_credenciais(erro: Exception) -> str:
+    """Remove credenciais que uma exceção HTTP possa trazer na URL."""
+    texto = str(erro)
+    for segredo in credenciais_adzuna():
+        if segredo:
+            texto = texto.replace(segredo, "[oculto]")
+    return texto
+
+
 def buscar_vagas(
-    termo, *, fonte="todas", sessao=None, timeout=TIMEOUT_SEGUNDOS, sem_linkedin=False
+    termo,
+    *,
+    fonte="todas",
+    sessao=None,
+    timeout=TIMEOUT_SEGUNDOS,
+    sem_linkedin=False,
+    sem_fontes: Sequence[str] | None = None,
+    quadros_ats: Sequence[str] | None = None,
+    pular_sem_configuracao: bool = False,
 ):
     """Busca nas fontes escolhidas; uma fonte fora do ar não derruba as outras.
 
     Devolve (vagas, erros), onde erros é uma lista de mensagens por fonte.
+    Na coleta completa, Adzuna sem credenciais e ATS sem quadros são
+    pulados em silêncio; pedir uma dessas fontes explicitamente sem a
+    configuração devolve um erro claro.
     """
+    explicita = fonte != "todas"
     nomes = (
         list(BUSCADORES)
         if fonte == "todas"
         else ([fonte] if isinstance(fonte, str) else list(fonte))
     )
-    if linkedin_desligado(sem_linkedin):
-        nomes = [nome for nome in nomes if nome != "linkedin"]
+    desligadas = fontes_desligadas(sem_linkedin, sem_fontes)
+    nomes = [nome for nome in nomes if nome not in desligadas]
+    if not explicita or pular_sem_configuracao:
+        if not all(credenciais_adzuna()):
+            nomes = [nome for nome in nomes if nome != "adzuna"]
+        if not quadros_ats_configurados(quadros_ats):
+            nomes = [nome for nome in nomes if nome != "ats"]
     cliente = sessao or requests.Session()
     vagas, erros = [], []
     for nome in nomes:
         try:
-            vagas.extend(BUSCADORES[nome](termo, sessao=cliente, timeout=timeout))
+            if nome == "ats":
+                encontradas, falhas = _buscar_quadros_ats(
+                    quadros_ats, sessao=cliente, timeout=timeout
+                )
+                if not quadros_ats_configurados(quadros_ats):
+                    raise ValueError(
+                        "configure --quadro-ats sistema:empresa ou "
+                        "COLETOR_QUADROS_ATS"
+                    )
+                vagas.extend(encontradas)
+                erros.extend(falhas)
+            else:
+                vagas.extend(BUSCADORES[nome](termo, sessao=cliente, timeout=timeout))
         except requests.exceptions.Timeout:
             erros.append(f"{nome}: demorou demais para responder")
         except requests.exceptions.RequestException as erro:
-            erros.append(f"{nome}: {erro}")
-        except ValueError:
-            erros.append(f"{nome}: resposta inválida")
+            erros.append(f"{nome}: {_erro_sem_credenciais(erro)}")
+        except ValueError as erro:
+            mensagem = _erro_sem_credenciais(erro)
+            erros.append(f"{nome}: {mensagem or 'resposta inválida'}")
     return vagas, erros
 
 
@@ -925,14 +1384,16 @@ def buscar_varios_termos(
     sessao=None,
     timeout=TIMEOUT_SEGUNDOS,
     sem_linkedin=False,
+    sem_fontes: Sequence[str] | None = None,
+    quadros_ats: Sequence[str] | None = None,
     pausa_linkedin=LINKEDIN_PAUSA_SEGUNDOS,
 ):
     """Busca vários termos juntando tudo sem duplicar.
 
-    Fontes sem busca no servidor (Remote OK) são consultadas uma vez só.
-    O LinkedIn limita a taxa com agressividade, então entra no máximo nos
-    primeiros termos da coleta, com pausa entre consultas, e para no
-    primeiro bloqueio (403/429) sem tentar de novo.
+    Fontes sem busca no servidor (Remote OK e quadros ATS) são consultadas
+    uma vez só. O LinkedIn limita a taxa com agressividade, então entra no
+    máximo nos primeiros termos da coleta, com pausa entre consultas, e
+    para no primeiro bloqueio (403/429) sem tentar de novo.
     """
     cliente = sessao or requests.Session()
     todas, erros = [], []
@@ -948,11 +1409,17 @@ def buscar_varios_termos(
     for termo in termos:
         fontes_termo = fonte
         if fonte == "todas":
-            fontes_termo = [nome for nome in BUSCADORES if nome not in ("remoteok", "linkedin")]
-        elif fonte == "linkedin":
+            fontes_termo = [
+                nome
+                for nome in BUSCADORES
+                if nome not in ("remoteok", "linkedin", "ats")
+            ]
+        elif fonte in ("linkedin", "remoteok", "ats"):
             fontes_termo = []
         elif isinstance(fonte, (list, tuple)):
-            fontes_termo = [nome for nome in fonte if nome != "linkedin"]
+            fontes_termo = [
+                nome for nome in fonte if nome not in ("linkedin", "remoteok", "ats")
+            ]
         if fontes_termo:
             vagas, falhas = buscar_vagas(
                 termo,
@@ -960,24 +1427,55 @@ def buscar_varios_termos(
                 sessao=cliente,
                 timeout=timeout,
                 sem_linkedin=sem_linkedin,
+                sem_fontes=sem_fontes,
+                quadros_ats=quadros_ats,
+                pular_sem_configuracao=fonte != "adzuna",
             )
             erros.extend(falhas)
             juntar(vagas)
-    if fonte == "todas" or fonte == "remoteok":
+    desligadas = fontes_desligadas(sem_linkedin, sem_fontes)
+    quer_remoteok = fonte in ("todas", "remoteok") or (
+        isinstance(fonte, (list, tuple)) and "remoteok" in fonte
+    )
+    if quer_remoteok and "remoteok" not in desligadas:
         vagas, falhas = buscar_vagas(
-            termos[0] if termos else "", fonte="remoteok", sessao=cliente, timeout=timeout
+            termos[0] if termos else "",
+            fonte="remoteok",
+            sessao=cliente,
+            timeout=timeout,
+            sem_fontes=sem_fontes,
+        )
+        erros.extend(falhas)
+        juntar(vagas)
+    quer_ats = fonte in ("todas", "ats") or (
+        isinstance(fonte, (list, tuple)) and "ats" in fonte
+    )
+    if quer_ats and "ats" not in desligadas and (
+        fonte != "todas" or quadros_ats_configurados(quadros_ats)
+    ):
+        vagas, falhas = buscar_vagas(
+            termos[0] if termos else "",
+            fonte="ats",
+            sessao=cliente,
+            timeout=timeout,
+            sem_fontes=sem_fontes,
+            quadros_ats=quadros_ats,
         )
         erros.extend(falhas)
         juntar(vagas)
     quer_linkedin = fonte in ("todas", "linkedin") or (
         isinstance(fonte, (list, tuple)) and "linkedin" in fonte
     )
-    if quer_linkedin and not linkedin_desligado(sem_linkedin):
+    if quer_linkedin and "linkedin" not in desligadas:
         for indice, termo in enumerate(termos[:LINKEDIN_MAX_TERMOS_POR_COLETA]):
             if indice and pausa_linkedin:
                 time.sleep(pausa_linkedin)
             vagas, falhas = buscar_vagas(
-                termo, fonte="linkedin", sessao=cliente, timeout=timeout
+                termo,
+                fonte="linkedin",
+                sessao=cliente,
+                timeout=timeout,
+                sem_fontes=sem_fontes,
             )
             erros.extend(falhas)
             juntar(vagas)
@@ -1368,6 +1866,24 @@ def montar_parser() -> argparse.ArgumentParser:
         "COLETOR_SEM_LINKEDIN=1)",
     )
     parser.add_argument(
+        "--sem-fonte",
+        action="append",
+        choices=list(FONTES),
+        default=[],
+        metavar="FONTE",
+        help="desliga uma fonte nesta coleta; pode repetir "
+        "(também vale COLETOR_SEM_FONTES=jobicy,adzuna)",
+    )
+    parser.add_argument(
+        "--quadro-ats",
+        action="append",
+        default=[],
+        metavar="SISTEMA:EMPRESA",
+        help="quadro público de carreiras para acompanhar, ex.: "
+        "lever:loadsmart, ashby:truelogic ou greenhouse:awin (pode repetir; "
+        "também vale COLETOR_QUADROS_ATS)",
+    )
+    parser.add_argument(
         "--sem-filtro",
         action="store_true",
         help="não descarta vagas de baixa relevância ou aderência (apenas ordena)",
@@ -1446,7 +1962,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(f"A procurar vagas para: {rotulo or termos[0]}...")
     brutas, erros = buscar_varios_termos(
-        termos, fonte=fonte, sem_linkedin=args.sem_linkedin
+        termos,
+        fonte=fonte,
+        sem_linkedin=args.sem_linkedin,
+        sem_fontes=args.sem_fonte,
+        quadros_ats=args.quadro_ats,
     )
     for erro in sorted(set(erros)):
         print(f"Aviso: fonte indisponível ({erro}).", file=sys.stderr)
